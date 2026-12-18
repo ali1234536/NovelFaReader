@@ -114,9 +114,6 @@
     <Compile Include="CollectionWindow.xaml.cs">
       <DependentUpon>CollectionWindow.xaml</DependentUpon>
     </Compile>
-    <Compile Include="LibraryWindow.Smart.cs">
-      <DependentUpon>LibraryWindow.xaml</DependentUpon>
-    </Compile>
     <Compile Include="LibraryWindow.xaml.cs">
       <DependentUpon>LibraryWindow.xaml</DependentUpon>
     </Compile>
@@ -134,13 +131,16 @@
       <DependentUpon>PinWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="Services\AppSettings.cs" />
-    <Compile Include="Services\SmartEngine.cs" />
     <Compile Include="Services\ReaderFind.cs" />
     <Compile Include="Services\ReaderFootnote.cs" />
     <Compile Include="Services\ReaderSelect.cs" />
     <Compile Include="Services\XpGuard.cs" />
     <Compile Include="Services\Convert\NestedZip.cs" />
     <Compile Include="QuotesWindow.cs" />
+    <Compile Include="ArchiveWindow.cs" />
+    <Compile Include="MarksWindow.cs" />
+    <Compile Include="Services\ReaderMarks.cs" />
+    <Compile Include="Services\ArchiveBundle.cs" />
     <Compile Include="Services\CharacterThemes.cs" />
     <Compile Include="Services\Loc.cs" />
     <Compile Include="Services\LocStrings.cs" />
@@ -151,14 +151,10 @@
     <Compile Include="Services\Convert\TextBookParser.cs" />
     <Compile Include="Services\Convert\DocxParser.cs" />
     <Compile Include="Services\Convert\BookConverter.cs" />
-    <Compile Include="Services\Convert\PdfSecurity.cs" />
-    <Compile Include="Services\Convert\PdfParser.cs" />
-    <Compile Include="Services\Convert\PdfTextFix.cs" />
     <Compile Include="Services\Convert\CbzParser.cs" />
     <Compile Include="Services\PdfViewerHost.cs" />
     <Compile Include="Services\NativeBooks.cs" />
     <Compile Include="Services\PdfCoverService.cs" />
-    <Compile Include="PdfPasswordWindow.cs" />
     <Compile Include="Services\CustomFontService.cs" />
     <Compile Include="Services\EpubParser.cs" />
     <Compile Include="Services\LibraryService.cs" />
@@ -195,9 +191,6 @@
     <Compile Include="App.xaml.cs">
       <DependentUpon>App.xaml</DependentUpon>
       <SubType>Code</SubType>
-    </Compile>
-    <Compile Include="MainWindow.Smart.cs">
-      <DependentUpon>MainWindow.xaml</DependentUpon>
     </Compile>
     <Compile Include="MainWindow.xaml.cs">
       <DependentUpon>MainWindow.xaml</DependentUpon>

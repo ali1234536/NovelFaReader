@@ -14,12 +14,14 @@ namespace EpubReader
 public sealed class QuotesWindow : Window
 {
 	private readonly string bookId;
+	private readonly string bookTitleText;
 	private readonly StackPanel list = new StackPanel();
 	private List<QuoteItem> items;
 
 	private QuotesWindow(string bookId, string bookTitle)
 	{
 		this.bookId = bookId;
+		this.bookTitleText = bookTitle ?? "";
 		WindowStyle = WindowStyle.None;
 		AllowsTransparency = true;
 		Background = Brushes.Transparent;
@@ -38,9 +40,10 @@ public sealed class QuotesWindow : Window
 		frame.SetResourceReference(Border.BackgroundProperty, "BgDark");
 		frame.SetResourceReference(Border.BorderBrushProperty, "BorderColor");
 		DropShadowEffect shadow = new DropShadowEffect();
-		shadow.BlurRadius = 24.0;
-		shadow.ShadowDepth = 4.0;
-		shadow.Opacity = 0.6;
+		shadow.BlurRadius = 12.0;
+		shadow.ShadowDepth = 2.0;
+		shadow.Opacity = 0.36;
+		if (shadow.CanFreeze) { shadow.Freeze(); }
 		frame.Effect = shadow;
 		frame.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) =>
 		{
@@ -65,14 +68,25 @@ public sealed class QuotesWindow : Window
 		Button close = new Button();
 		close.Content = Loc.T("بستن");
 		close.Width = 120.0;
-		close.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
-		close.HorizontalAlignment = HorizontalAlignment.Center;
+		close.Margin = new Thickness(6.0, 0.0, 6.0, 0.0);
 		close.IsCancel = true;
 		close.IsDefault = true;
 		close.Style = (Style)Application.Current.FindResource("ModernButton");
 		close.Click += (object s, RoutedEventArgs e) => { Close(); };
-		DockPanel.SetDock(close, Dock.Bottom);
-		root.Children.Add(close);
+		Button export = new Button();
+		export.Content = Loc.T("خروجی گرفتن");
+		export.Width = 140.0;
+		export.Margin = new Thickness(6.0, 0.0, 6.0, 0.0);
+		export.Style = (Style)Application.Current.FindResource("SoftButton");
+		export.Click += (object s, RoutedEventArgs e) => { Export(); };
+		StackPanel buttons = new StackPanel();
+		buttons.Orientation = Orientation.Horizontal;
+		buttons.HorizontalAlignment = HorizontalAlignment.Center;
+		buttons.Margin = new Thickness(0.0, 12.0, 0.0, 0.0);
+		buttons.Children.Add(export);
+		buttons.Children.Add(close);
+		DockPanel.SetDock(buttons, Dock.Bottom);
+		root.Children.Add(buttons);
 
 		ScrollViewer sv = new ScrollViewer();
 		sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
@@ -83,6 +97,60 @@ public sealed class QuotesWindow : Window
 		Content = frame;
 		items = QuoteStore.Load(bookId);
 		Rebuild();
+	}
+
+	// خروجی نقل‌قول‌ها به فایل Markdown یا متن ساده
+	private void Export()
+	{
+		if (items == null || items.Count == 0)
+		{
+			MessageBox.Show(Loc.T("هنوز نقل‌قولی برای خروجی گرفتن نداری."), Loc.T("نقل‌قول‌ها"), MessageBoxButton.OK, MessageBoxImage.Information);
+			return;
+		}
+		try
+		{
+			Microsoft.Win32.SaveFileDialog dlg = new Microsoft.Win32.SaveFileDialog();
+			string safe = bookTitleText;
+			foreach (char c in System.IO.Path.GetInvalidFileNameChars())
+			{
+				safe = safe.Replace(c, '_');
+			}
+			dlg.FileName = (safe.Trim().Length > 0 ? safe.Trim() : "quotes") + " - " + Loc.T("نقل‌قول‌ها");
+			dlg.Filter = "Markdown (*.md)|*.md|" + Loc.T("متن ساده") + " (*.txt)|*.txt";
+			dlg.DefaultExt = ".md";
+			if (dlg.ShowDialog(this) != true)
+			{
+				return;
+			}
+			bool md = dlg.FilterIndex == 1 || dlg.FileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+			System.Text.StringBuilder sb = new System.Text.StringBuilder();
+			if (md)
+			{
+				sb.Append("# ").Append(bookTitleText).Append("\r\n\r\n");
+			}
+			else
+			{
+				sb.Append(bookTitleText).Append("\r\n").Append(new string('=', Math.Max(3, Math.Min(60, bookTitleText.Length)))).Append("\r\n\r\n");
+			}
+			foreach (QuoteItem q in items)
+			{
+				string meta = (string.IsNullOrEmpty(q.Chapter) ? "" : q.Chapter + " · ") + q.Date;
+				if (md)
+				{
+					sb.Append("> ").Append(q.Text.Replace("\r", "").Replace("\n", "\r\n> ")).Append("\r\n\r\n— *").Append(meta).Append("*\r\n\r\n");
+				}
+				else
+				{
+					sb.Append("\u201C").Append(q.Text).Append("\u201D\r\n  — ").Append(meta).Append("\r\n\r\n");
+				}
+			}
+			System.IO.File.WriteAllText(dlg.FileName, sb.ToString(), new System.Text.UTF8Encoding(true));
+			MessageBox.Show(Loc.T("نقل‌قول‌ها ذخیره شد."), Loc.T("نقل‌قول‌ها"), MessageBoxButton.OK, MessageBoxImage.Information);
+		}
+		catch (Exception ex)
+		{
+			MessageBox.Show(ex.Message, Loc.T("نقل‌قول‌ها"), MessageBoxButton.OK, MessageBoxImage.Warning);
+		}
 	}
 
 	private void Rebuild()

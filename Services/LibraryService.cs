@@ -1,8 +1,9 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using EpubReader.Models;
 
 namespace EpubReader.Services
@@ -129,33 +130,32 @@ public static class LibraryService
 		return new List<Book>();
 	}
 
-	// فایل تشخیصی: هر بار که کتابی باز می‌شه اینجا ثبت می‌شه (برای پیدا کردن باگ باز شدن کتاب اشتباه)
+	private static readonly object logLock = new object();
+
+	// فایل تشخیصی: نوشتن روی نخ پس‌زمینه تا ترد رابط کاربری هیچ‌وقت منتظر دیسک نمونه
 	public static void LogOpen(string message)
 	{
-		try
+		string line = DateTime.Now.ToString("HH:mm:ss") + "  " + message + Environment.NewLine;
+		System.Threading.Tasks.Task.Run(() =>
 		{
-			string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "EpubReaderApp");
-			string path = Path.Combine(folder, "open.log");
-			FileInfo fi = new FileInfo(path);
-			if (fi.Exists && fi.Length > 200 * 1024)
+			lock (logLock)
 			{
-				File.Delete(path);
+				try
+				{
+					string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "EpubReaderApp");
+					string path = Path.Combine(folder, "open.log");
+					FileInfo fi = new FileInfo(path);
+					if (fi.Exists && fi.Length > 200 * 1024)
+					{
+						File.Delete(path);
+					}
+					File.AppendAllText(path, line, Encoding.UTF8);
+				}
+				catch
+				{
+				}
 			}
-			File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss") + "  " + message + Environment.NewLine, Encoding.UTF8);
-		}
-		catch
-		{
-		}
-	}
-
-	private static bool IsGenericTitle(string title)
-	{
-		if (string.IsNullOrWhiteSpace(title))
-		{
-			return true;
-		}
-		string t = title.Trim().Replace("\u200c", " ");
-		return t == "کتاب ترجمه شده" || t.Equals("unknown", StringComparison.OrdinalIgnoreCase) || t.Equals("untitled", StringComparison.OrdinalIgnoreCase);
+		});
 	}
 
 	// کتاب‌هایی که اسم یکسان یا کلی (مثل «کتاب ترجمه‌شده») دارن، با اسم فایلشون نشون داده می‌شن تا از هم قابل تشخیص باشن
@@ -502,6 +502,17 @@ public static class LibraryService
 		catch
 		{
 		}
+	}
+
+	// نسخه‌های غیرهم‌زمان برای خواندن و ذخیره‌سازی کتابخانه بدون قفل‌کردن ترد اصلی
+	public static Task<List<Book>> LoadBooksAsync()
+	{
+		return Task.Run(() => LoadBooks());
+	}
+
+	public static Task SaveBooksAsync(List<Book> books)
+	{
+		return Task.Run(() => SaveBooks(books));
 	}
 }
 }

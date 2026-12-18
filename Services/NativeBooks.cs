@@ -42,7 +42,19 @@ public static class NativeBooks
 		book.Title = title;
 		book.NativePath = path;
 		int count = 1;
-		if (ext == ".cbz" || ext == ".zip")
+		if ((ext == ".cbz" || ext == ".zip") && ArchiveBundle.IsBundle(path))
+		{
+			// ZIPِ سند: هر فایل داخلش یک «بخش» حساب می‌شه؛ با کلیک، لیست فایل‌ها باز می‌شه
+			try
+			{
+				count = Math.Max(1, ArchiveBundle.List(path).Count);
+			}
+			catch (Exception)
+			{
+				throw new InvalidDataException(Loc.T("این فایل ZIP/CBZ خراب یا ناخوانده."));
+			}
+		}
+		else if (ext == ".cbz" || ext == ".zip")
 		{
 			try
 			{
@@ -204,9 +216,10 @@ public static class NativeBooks
 		book.Title = title;
 		List<string> sorted;
 		List<string> files = new List<string>();
+		string resolvedZip = NestedZip.Resolve(path);
 		try
 		{
-			using (ZipArchive zip = ZipFile.OpenRead(NestedZip.Resolve(path)))
+			using (ZipArchive zip = ZipFile.OpenRead(resolvedZip))
 			{
 				Dictionary<string, ZipArchiveEntry> byName = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
 				foreach (ZipArchiveEntry e in zip.Entries)
@@ -220,53 +233,12 @@ public static class NativeBooks
 				sorted = CbzParser.SortedImageNames(byName.Keys);
 				if (sorted.Count > 0)
 				{
-					// عکس‌ها توی پوشه‌ی موقت باز می‌شن و با هاست مجازیِ پوشه‌ای (بدون نیاز به اینترنت) نشون داده می‌شن؛ بعد از بستن کتاب پاک می‌شن
-					string mediaDir = Path.Combine(work, "media");
-					Directory.CreateDirectory(mediaDir);
+					// استریم مستقیم از داخل CBZ/ZIP بدون استخراج کل آرشیو روی دیسک (باز شدن آنی حتی برای کمیک‌های چند گیگابایتی)
 					for (int i = 0; i < sorted.Count; i++)
 					{
-						files.Add("media/p" + (i + 1).ToString("D5", System.Globalization.CultureInfo.InvariantCulture) + Path.GetExtension(sorted[i]).ToLowerInvariant());
+						files.Add(PdfViewerHost.ComicPageName(i, sorted[i]));
 					}
-					// استخراج موازی (هر نخ آرشیو خودش رو باز می‌کنه چون ZipArchive چندنخی نیست)
-					int workers = Math.Max(1, Math.Min(4, Environment.ProcessorCount));
-					List<string> sortedCopy = sorted;
-					Exception failure = null;
-					System.Threading.Tasks.Parallel.For(0, workers, (int w) =>
-					{
-						try
-						{
-							using (ZipArchive z = ZipFile.OpenRead(path))
-							{
-								Dictionary<string, ZipArchiveEntry> map = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
-								foreach (ZipArchiveEntry e in z.Entries)
-								{
-									string n = e.FullName.Replace('\\', '/');
-									if (!map.ContainsKey(n))
-									{
-										map[n] = e;
-									}
-								}
-								for (int k = w; k < sortedCopy.Count; k += workers)
-								{
-									string full = Path.Combine(work, files[k].Replace('/', Path.DirectorySeparatorChar));
-									using (Stream src = map[sortedCopy[k]].Open())
-									using (FileStream dst = new FileStream(full, FileMode.Create, FileAccess.Write))
-									{
-										src.CopyTo(dst);
-									}
-								}
-							}
-						}
-						catch (Exception ex)
-						{
-							failure = ex;
-						}
-					});
-					if (failure != null)
-					{
-						throw failure;
-					}
-					book.CoverImagePath = SaveComicCover(Path.Combine(work, files[0].Replace('/', Path.DirectorySeparatorChar)), path);
+					book.CoverImagePath = SaveComicCoverFromZip(zip, sorted[0], path);
 				}
 			}
 		}
@@ -278,6 +250,8 @@ public static class NativeBooks
 		{
 			throw new InvalidDataException(Loc.T("این ZIP عکسی نداره (فقط CBZ/ZIPِ تصویری پشتیبانی می‌شه)."));
 		}
+		book.NativeZipPath = resolvedZip;
+		book.NativeZipEntries = sorted;
 		book.NativePages = files;
 		List<KeyValuePair<string, int>> starts = new List<KeyValuePair<string, int>>();
 		List<CbzParser.CbzChapter> chapters = CbzParser.ChaptersForEntries(sorted);

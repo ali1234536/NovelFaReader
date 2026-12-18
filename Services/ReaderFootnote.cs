@@ -102,7 +102,7 @@ document.addEventListener('click',function(e){
 document.addEventListener('keydown',function(e){
   if(e.keyCode===27&&pop){e.preventDefault();e.stopImmediatePropagation();closePop();}
 },true);
-window.addEventListener('scroll',function(e){if(pop&&!(e.target&&pop.contains&&pop.contains(e.target))){closePop();}},true);
+window.addEventListener('scroll',function(e){if(pop&&!(e.target&&pop.contains&&pop.contains(e.target))){closePop();}},{passive:true,capture:true});
 })();
 ";
 

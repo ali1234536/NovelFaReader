@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -260,18 +260,6 @@ namespace EpubReader
                 case "rd.prev":
                     btnPrevChapter_Click(btnPrevChapter, args);
                     break;
-                case "rd.autoScroll":
-                    ToggleAutoScroll();
-                    break;
-                case "rd.focusMode":
-                    ToggleFocusModeShortcut();
-                    break;
-                case "rd.smartHud":
-                    ToggleSmartHudShortcut();
-                    break;
-                case "rd.readingRuler":
-                    btnHudRuler_Click(btnHudRuler, args);
-                    break;
                 case "rd.fontUp":
                     btnFontIncrease_Click(btnFontIncrease, args);
                     break;
@@ -365,7 +353,6 @@ namespace EpubReader
             BuildThemeButtons();
             UpdateDarkModeButton();
             StartSupportReminder();
-            InitSmartReader();
             MouseFx.Changed += OnMouseFxChanged;
             Closing += (object s, System.ComponentModel.CancelEventArgs e) =>
             {
@@ -387,7 +374,10 @@ namespace EpubReader
                 MouseFx.Changed -= OnMouseFxChanged;
                 StopScrollWatcher();
                 StopSupportReminder();
-                DisposeSmartReader();
+                if (posSaveTimer != null) { posSaveTimer.Stop(); }
+                if (pdfSaveTimer != null) { pdfSaveTimer.Stop(); }
+                if (fontNoticeTimer != null) { fontNoticeTimer.Stop(); }
+                if (barsNoZTimer != null) { barsNoZTimer.Stop(); }
                 CreditXp(xpTracker.Flush());
                 FlushPdfProgress();
                 ShutdownWebView();
@@ -406,8 +396,18 @@ namespace EpubReader
         // نشانگر تم موقع عوض شدن تم یا حالت موس توی صفحه‌ی خواندن هم به‌روز می‌شه
         private async void OnMouseFxChanged(object sender, EventArgs e)
         {
-            string css = MouseFx.ReaderFxCss.Replace("\\", "\\\\").Replace("'", "\\'");
-            await RunScriptAsync("(function(){var s=document.getElementById('rdrCursor');if(!s){s=document.createElement('style');s.id='rdrCursor';document.head.appendChild(s);}s.textContent='" + css + "';})()");
+            if (windowClosed)
+            {
+                return;
+            }
+            try
+            {
+                string css = (MouseFx.ReaderFxCss ?? "").Replace("\\", "\\\\").Replace("'", "\\'").Replace("\r", "").Replace("\n", "\\n");
+                await RunScriptAsync("(function(){var s=document.getElementById('rdrCursor');if(!s){s=document.createElement('style');s.id='rdrCursor';document.head.appendChild(s);}s.textContent='" + css + "';})()");
+            }
+            catch
+            {
+            }
         }
 
         private void StartSupportReminder()
@@ -448,7 +448,6 @@ namespace EpubReader
                 return;
             }
             supportSeconds += 10;
-            TrackSmartReadingTick(10);
             if (supportSeconds >= SupportIntervalSeconds)
             {
                 supportSeconds = 0;
@@ -467,6 +466,7 @@ namespace EpubReader
 
         private void CleanupCurrentBook()
         {
+            AppSettings.Save();
             PdfViewerHost.CloseComic();
             if (currentBook != null && !string.IsNullOrEmpty(currentBook.ExtractPath))
             {
@@ -543,6 +543,11 @@ namespace EpubReader
                     }
                 }
                 ApplyPdfChrome(pdfSource != null);
+                ApplyAutoHideButton();
+                if (barsHidden && (pdfSource != null || !autoHideBars))
+                {
+                    SetBarsHidden(false);
+                }
                 xpKey = null;
                 ResolveXpKeyAsync(book);
                 pdfTotalPages = 0;
@@ -615,8 +620,8 @@ namespace EpubReader
             }
         }
 
-        // کتابی که از داخل صفحه‌ی خوانش باز می‌شه هم باید توی کتابخونه ثبت بشه
-        private Book GetOrCreateLibraryBook(string filePath)
+
+        private Book GetOrCreateLibraryBookFast(string filePath, EpubBook epub)
         {
             System.Collections.Generic.List<Book> all = LibraryService.LoadBooks();
             Book existing = all.Find((Book b) => string.Equals(b.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
@@ -624,32 +629,16 @@ namespace EpubReader
             {
                 return existing;
             }
+            Book book = new Book();
+            book.Id = Guid.NewGuid().ToString("N");
+            book.Title = epub.Title;
+            book.FilePath = filePath;
+            book.CoverImagePath = epub.CoverImagePath;
+            book.TotalChapters = epub.Chapters.Count;
+            book.LastChapterIndex = 0;
+            book.DateAdded = DateTime.Now.ToString("yyyy-MM-dd");
+            LibraryService.AddOrUpdateBook(book);
 
-            EpubBook epub = NativeBooks.Open(filePath);
-            try
-            {
-                Book book = new Book();
-                book.Id = Guid.NewGuid().ToString("N");
-                book.Title = epub.Title;
-                book.FilePath = filePath;
-                book.CoverImagePath = epub.CoverImagePath;
-                book.TotalChapters = epub.Chapters.Count;
-                book.LastChapterIndex = 0;
-                book.DateAdded = DateTime.Now.ToString("yyyy-MM-dd");
-                LibraryService.AddOrUpdateBook(book);
-            }
-            finally
-            {
-                try
-                {
-                    Directory.Delete(epub.ExtractPath, true);
-                }
-                catch
-                {
-                }
-            }
-
-            // دوباره از فایل بخون تا مقدارهای پیش‌فرض (فونت، سایز، رنگ) درست پر بشن
             all = LibraryService.LoadBooks();
             Book saved = all.Find((Book b) => string.Equals(b.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
             if (saved == null)
@@ -662,7 +651,7 @@ namespace EpubReader
         private async void btnOpen_Click(object sender, RoutedEventArgs e)
         {
             OpenFileDialog openFileDialog = new OpenFileDialog();
-            openFileDialog.Filter = Loc.T("کتاب‌ها (EPUB، PDF، TXT، Markdown، DOCX، CBZ)") + "|" + BookConverter.DialogPatterns;
+            openFileDialog.Filter = Loc.T("کتاب‌ها (EPUB، PDF، TXT، Markdown، DOCX، CBZ، ZIP)") + "|" + BookConverter.DialogPatterns;
             openFileDialog.Title = Loc.T("انتخاب فایل کتاب");
             OpenFileDialog ofd = openFileDialog;
             if (ofd.ShowDialog() != true)
@@ -673,10 +662,30 @@ namespace EpubReader
             {
                 string pickedFile = ofd.FileName;
                 string openPath = pickedFile;
-                Book libraryBook = GetOrCreateLibraryBook(openPath);
-                LibraryService.MarkAsOpened(libraryBook.FilePath);
-                libraryBook.LastOpenedDate = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                OpenBook(libraryBook);
+                if (ArchiveBundle.IsBundle(pickedFile))
+                {
+                    // ZIPِ سند: فایل مورد نظر رو از لیست داخلش انتخاب کن
+                    ArchiveBundle.Entry pick = ArchiveWindow.Pick(this, Path.GetFileName(pickedFile), ArchiveBundle.List(pickedFile));
+                    if (pick == null)
+                    {
+                        return;
+                    }
+                    openPath = await Task.Run(() => ArchiveBundle.Extract(pickedFile, pick.FullName));
+                }
+                Mouse.OverrideCursor = Cursors.Wait;
+                try
+                {
+                    string targetPath = openPath;
+                    EpubBook preloaded = await Task.Run(() => NativeBooks.Open(targetPath));
+                    Book libraryBook = await Task.Run(() => GetOrCreateLibraryBookFast(targetPath, preloaded));
+                    LibraryService.MarkAsOpened(libraryBook.FilePath);
+                    libraryBook.LastOpenedDate = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                    OpenBook(libraryBook, preloaded);
+                }
+                finally
+                {
+                    Mouse.OverrideCursor = null;
+                }
             }
             catch (Exception ex)
             {
@@ -738,6 +747,8 @@ namespace EpubReader
             txtFontSize.Visibility = vis;
             btnContinuousMode.Visibility = vis;
             btnFootnote.Visibility = vis;
+            btnMarks.Visibility = vis;
+            btnAutoHide.Visibility = vis;
             txtCurrentLabel.Text = Loc.T(pdf ? "صفحه فعلی" : "بخش فعلی");
             txtPrevLabel.Text = Loc.T(pdf ? "صفحه قبلی" : "بخش قبلی");
             txtNextLabel.Text = Loc.T(pdf ? "صفحه بعدی" : "بخش بعدی");
@@ -1226,22 +1237,42 @@ namespace EpubReader
             }
         }
 
-        private void LoadChapterContent(string filePath)
+        private int chapterLoadGen;
+
+        private async void LoadChapterContent(string filePath)
         {
+            int myGen = ++chapterLoadGen;
             try
             {
-                LibraryService.LogOpen("[Reader] chapter file: " + filePath);
-                string html;
-                using (StreamReader reader = new StreamReader(filePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+                if (pdfSource != null)
                 {
-                    html = reader.ReadToEnd();
+                    docGen++;
+                    ShowHtmlPage("");
+                    return;
                 }
-                string bodyContent = PrepareChapterBody(html, null);
+                LibraryService.LogOpen("[Reader] chapter file: " + filePath);
                 int chapterIdx = listBoxChapters.SelectedIndex;
+                string[] prepared = await Task.Run(() =>
+                {
+                    string html;
+                    using (StreamReader reader = new StreamReader(filePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+                    {
+                        html = reader.ReadToEnd();
+                    }
+                    bool isLtr;
+                    string body = PrepareChapterBodyStatic(html, null, out isLtr);
+                    string dirAttr = ChapterDirAttr(body);
+                    return new string[] { body, dirAttr, isLtr ? "1" : "0" };
+                });
+                if (windowClosed || myGen != chapterLoadGen || currentBook == null)
+                {
+                    return;
+                }
+                readerTextIsLtr = (prepared[2] == "1");
                 docGen++;
                 contFirst = chapterIdx;
                 contLast = chapterIdx;
-                bodyContent = "<div class=\"rdr-chap\" data-idx=\"" + chapterIdx + "\"" + ChapterDirAttr(bodyContent) + ">" + bodyContent + "</div>";
+                string bodyContent = "<div class=\"rdr-chap\" data-idx=\"" + chapterIdx + "\"" + prepared[1] + ">" + prepared[0] + "</div>";
                 string folderPath = Path.GetDirectoryName(filePath);
                 string baseUri = new Uri(folderPath + Path.DirectorySeparatorChar).AbsoluteUri;
                 string styledHtml = BuildStyledHtml(baseUri, bodyContent);
@@ -1250,7 +1281,10 @@ namespace EpubReader
             }
             catch (Exception ex)
             {
-                DarkMessageBox.Show(Loc.T("خطا در نمایش بخش:\n") + ex.Message, "خطا", MessageBoxButton.OK, MessageBoxImage.Hand);
+                if (myGen == chapterLoadGen && !windowClosed)
+                {
+                    DarkMessageBox.Show(Loc.T("خطا در نمایش بخش:\n") + ex.Message, "خطا", MessageBoxButton.OK, MessageBoxImage.Hand);
+                }
             }
         }
 
@@ -1276,7 +1310,7 @@ namespace EpubReader
             sb.Append("px;line-height:1.8;padding:16px 24px;background-color:").Append(bgColor).Append(";color:").Append(textColor).Append(";animation:rdrFade .3s ease-out;}");
             sb.Append("@keyframes rdrFade{from{opacity:.3;}to{opacity:1;}}");
             sb.Append("body * { color:inherit !important; }[data-rdr=\"l\"]{direction:ltr;text-align:left;}[data-rdr=\"r\"]{direction:rtl;text-align:right;}");
-            sb.Append("img{max-width:95% !important;width:auto !important;height:auto !important;display:block;margin:12px auto;}</style>");
+            sb.Append(".rdr-chap{content-visibility:auto;contain-intrinsic-size:auto 1000px;}img{max-width:95% !important;width:auto !important;height:auto !important;display:block;margin:12px auto;}</style>");
             sb.Append("<style id=\"rdrFontFace\">").Append(BuildFontFaceCss(currentFontFamily)).Append("</style>");
             sb.Append("<style id=\"readerSpacing\">").Append(BuildSpacingCss()).Append("</style>");
             sb.Append("<style id=\"rdrCursor\">").Append(MouseFx.ReaderFxCss).Append("</style>");
@@ -1284,6 +1318,8 @@ namespace EpubReader
             sb.Append("<script>window.__rdrFn=").Append(ReaderFootnote.Enabled ? "true" : "false").Append(";</script>");
             sb.Append("<script>").Append(ReaderFootnote.PageScript).Append("</script>");
             sb.Append("<script>").Append(ReaderSelect.LabelsScript()).Append("</script>");
+            sb.Append("<script>window.__hlData=").Append(MarkStore.HighlightsJs(currentLibraryBook != null ? currentLibraryBook.Id : null)).Append(";</script>");
+            sb.Append("<script>").Append(ReaderMarks.PageScript).Append("</script>");
             sb.Append("<script>").Append(ReaderSelect.PageScript).Append("</script>");
             sb.Append("<script>window.__fndHist=").Append(SearchHistoryJs()).Append(";</script>");
             sb.Append("<script>window.__fndL={ph:'").Append(CssQuote(Loc.T("جستجو در کتاب…"))).Append("',none:'").Append(CssQuote(Loc.T("پیدا نشد"))).Append("',book:'").Append(CssQuote(Loc.T("کل کتاب:"))).Append("',hint:'").Append(CssQuote(Loc.T("عبارت رو بنویس تا لیست نتیجه‌ها بیاد"))).Append("'};</script>");
@@ -1303,11 +1339,14 @@ namespace EpubReader
             sb.Append("window.__rdrPos=function(){try{var d=document.documentElement,b=document.body;var st=Math.max(d.scrollTop||0,b.scrollTop||0);var cs=document.querySelectorAll('.rdr-chap');var best=null;for(var i=0;i<cs.length;i++){if(cs[i].offsetTop<=st+4){best=cs[i];}}if(!best){return '';}var h=best.offsetHeight||1;var fr=(st-best.offsetTop)/h;if(fr<0){fr=0;}if(fr>0.999){fr=0.999;}return best.getAttribute('data-idx')+'|'+fr.toFixed(4);}catch(x){return '';}};");
             sb.Append("window.__rdrRestore=function(i,fr){try{var c=document.querySelector('.rdr-chap[data-idx=\"'+i+'\"]');if(!c){return false;}var y=c.offsetTop+(c.offsetHeight*fr);document.documentElement.scrollTop=y;document.body.scrollTop=y;return true;}catch(x){}return false;};");
             sb.Append("window.__rdrGoAnchor=function(i,f){try{var c=document.querySelector('.rdr-chap[data-idx=\"'+i+'\"]');var t=null;if(f){var l=(c||document).querySelectorAll('[id],[name]');for(var k=0;k<l.length;k++){if(l[k].id==f||l[k].getAttribute('name')==f){t=l[k];break;}}}if(!t){t=c;}if(t){t.scrollIntoView({behavior:'smooth',block:'start'});return true;}}catch(x){}return false;};");
-            sb.Append("var lt=-1,lh=-1,lc=-1,lr=-1;");
-            sb.Append("function r(){try{var d=document.documentElement,b=document.body;var t=Math.round(Math.max(d.scrollTop||0,b.scrollTop||0)),h=Math.max(d.scrollHeight||0,b.scrollHeight||0),c=d.clientHeight||b.clientHeight||0;");
-            sb.Append("if(t!=lt||h!=lh||c!=lc){lt=t;lh=h;lc=c;post('s|'+t+'|'+h+'|'+c);}else if(h>c){lr=t/(h-c);}}catch(x){}}");
-            sb.Append("function z(){try{if(lr>=0){var d=document.documentElement,b=document.body;var h=Math.max(d.scrollHeight||0,b.scrollHeight||0),c=d.clientHeight||b.clientHeight||0;var nt=Math.round(lr*Math.max(h-c,0));d.scrollTop=nt;b.scrollTop=nt;}}catch(x){}r();}");
-            sb.Append("var rafR=0;function rs(){if(!rafR){rafR=requestAnimationFrame(function(){rafR=0;r();});}}window.addEventListener('scroll',rs,{passive:true});window.addEventListener('resize',z,{passive:true});setInterval(r,750);");
+            sb.Append("var lt=-1,lh=-1,lc=-1,lr=-1,sLast=0,sDeb=0;");
+            sb.Append("function postS(force){try{var d=document.documentElement,b=document.body;var t=Math.round(Math.max(d.scrollTop||0,b.scrollTop||0)),h=Math.max(d.scrollHeight||0,b.scrollHeight||0),c=d.clientHeight||b.clientHeight||0;");
+            sb.Append("if(h>c){lr=t/(h-c);}if(t!=lt||h!=lh||c!=lc){var now=Date.now();if(!force&&now-sLast<200){clearTimeout(sDeb);sDeb=setTimeout(function(){postS(true);},150);return;}sLast=now;clearTimeout(sDeb);sDeb=0;lt=t;lh=h;lc=c;post('s|'+t+'|'+h+'|'+c);}}catch(x){}}");
+            sb.Append("function r(){postS(false);}");
+            sb.Append("window.__rdrChapSig='';window.__rdrChapCache=[];window.__rdrInvalidateChaps=function(){window.__rdrChapSig='';window.__rdrChapCache=[];};");
+            sb.Append("window.__rdrGetChaps=function(){var d=document.documentElement,b=document.body;var cs=b.querySelectorAll('.rdr-chap');var sh=Math.max(d.scrollHeight||0,b.scrollHeight||0),ch=d.clientHeight||window.innerHeight||0;var sig=sh+'|'+ch+'|'+cs.length;if(sig!==window.__rdrChapSig){window.__rdrChapSig=sig;var a=[];for(var i=0;i<cs.length;i++){a.push([cs[i].offsetTop,parseInt(cs[i].getAttribute('data-idx'),10)]);}window.__rdrChapCache=a;}return {sh:sh,ch:ch,a:window.__rdrChapCache};};");
+            sb.Append("function z(){window.__rdrInvalidateChaps();try{if(window.__rdrNoZ){postS(true);return;}if(lr>=0){var d=document.documentElement,b=document.body;var h=Math.max(d.scrollHeight||0,b.scrollHeight||0),c=d.clientHeight||b.clientHeight||0;var nt=Math.round(lr*Math.max(h-c,0));d.scrollTop=nt;b.scrollTop=nt;}}catch(x){}postS(true);}");
+            sb.Append("var raf=0;function rs(){if(raf)return;raf=requestAnimationFrame(function(){raf=0;postS(false);});}window.addEventListener('scroll',rs,{passive:true});window.addEventListener('resize',z,{passive:true});setTimeout(function(){postS(true);},120);setTimeout(function(){postS(true);},600);");
             sb.Append("})();</script></head><body>").Append(bodyContent).Append("</body></html>");
             return sb.ToString();
         }
@@ -1317,10 +1356,23 @@ namespace EpubReader
         {
         }
 
+        private static readonly TimeSpan RxTimeout = TimeSpan.FromMilliseconds(1500);
+        private static readonly Regex rxScript = new Regex("<script[\\s\\S]*?</script\\s*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxImgDecoding = new Regex("<img\\b(?![^>]*\\bdecoding=)", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxTagOpen = new Regex("<(?![/!?])([a-zA-Z][a-zA-Z0-9:_-]*)[^>]*>", RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxSizeAttr = new Regex("\\s(width|height)\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxStyleScript = new Regex("<(style|script)[\\s\\S]*?</\\1\\s*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxAnyTag = new Regex("<[^>]*>", RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxDirAttr = new Regex("\\s(dir|data-rdr)\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxBlockInner = new Regex("<(p|h[1-6]|dd|dt|figcaption|caption)\\b([^>]*?)(?<!/)>([\\s\\S]*?)</\\1\\s*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxDivLeaf = new Regex("<(div)\\b([^>]*?)(?<!/)>((?:(?!<div\\b|</div|<p\\b|<h[1-6]\\b|<ul\\b|<ol\\b|<table\\b|<blockquote\\b)[\\s\\S])*?)</div\\s*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+        private static readonly Regex rxContainerBlock = new Regex("<(ul|ol|blockquote)\\b([^>]*?)(?<!/)>([\\s\\S]*?)</\\1\\s*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+
         // اسکریپت‌های داخل خود کتاب اجرا نشن (امنیت و جلوگیری از پنجره‌ی خطای اسکریپت)
         private static string StripScripts(string html)
         {
-            return Regex.Replace(html, "<script[\\s\\S]*?</script\\s*>", "", RegexOptions.IgnoreCase);
+            try { return rxScript.Replace(html, ""); }
+            catch (RegexMatchTimeoutException) { return html; }
         }
 
         // ---- آماده‌سازی متن بخش: عکس‌ها و اندازه‌ها ----
@@ -1330,22 +1382,20 @@ namespace EpubReader
             "line", "polygon", "polyline", "path", "clippath", "filter", "foreignobject"
         };
 
-        private string PrepareChapterBody(string html, string absoluteFolder)
+
+        private static string PrepareChapterBodyStatic(string html, string absoluteFolder, out bool isLtr)
         {
-            string body = StripScripts(ExtractBody(html));
+            string body = StripScripts(ExtractBodyStatic(html));
             body = ConvertSvgImages(body);
-            // عکس‌ها بیرون از ترد اصلی دیکد بشن تا اسکرول موقع رسیدن به عکس نپره
-            body = Regex.Replace(body, "<img\\b(?![^>]*\\bdecoding=)", "<img decoding=\"async\"", RegexOptions.IgnoreCase);
-            body = Regex.Replace(body, "<(?![/!?])([a-zA-Z][a-zA-Z0-9:_-]*)[^>]*>", StripSizeAttributes);
+            // عکس‌ها بیرون از ترد اصلی دیکد بشن و تنبل بارگذاری بشن تا فصل‌های سنگین لگ نزنن
+            try { body = rxImgDecoding.Replace(body, "<img decoding=\"async\" loading=\"lazy\""); } catch (RegexMatchTimeoutException) { }
+            try { body = rxTagOpen.Replace(body, StripSizeAttributes); } catch (RegexMatchTimeoutException) { }
             if (absoluteFolder != null)
             {
                 body = MakeImageSourcesAbsolute(body, absoluteFolder);
             }
             int bodyDir = DetectDirection(HtmlToPlainText(body));
-            if (bodyDir != 0)
-            {
-                readerTextIsLtr = (bodyDir == 1);
-            }
+            isLtr = (bodyDir == 1);
             body = ApplyTextDirection(body);
             return body;
         }
@@ -1358,7 +1408,7 @@ namespace EpubReader
             {
                 return m.Value;
             }
-            return Regex.Replace(m.Value, "\\s(width|height)\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "", RegexOptions.IgnoreCase);
+            return rxSizeAttr.Replace(m.Value, "");
         }
 
         // جلد یا عکس‌هایی که با <svg><image/></svg> گذاشته شدن رو به <img> ساده تبدیل می‌کنه
@@ -1416,7 +1466,7 @@ namespace EpubReader
                 RegexOptions.IgnoreCase);
         }
 
-        private string ExtractBody(string html)
+        private static string ExtractBodyStatic(string html)
         {
             int bodyStart = html.IndexOf("<body", StringComparison.OrdinalIgnoreCase);
             int bodyEnd = html.IndexOf("</body>", StringComparison.OrdinalIgnoreCase);
@@ -2146,8 +2196,14 @@ namespace EpubReader
 
         private static string HtmlToPlainText(string html)
         {
-            string t = Regex.Replace(html, "<(style|script)[\\s\\S]*?</\\1\\s*>", " ", RegexOptions.IgnoreCase);
-            t = Regex.Replace(t, "<[^>]*>", " ");
+            if (string.IsNullOrEmpty(html))
+            {
+                return "";
+            }
+            string sample = html.Length > 200000 ? html.Substring(0, 200000) : html;
+            string t;
+            try { t = rxStyleScript.Replace(sample, " "); } catch (RegexMatchTimeoutException) { t = sample; }
+            try { t = rxAnyTag.Replace(t, " "); } catch (RegexMatchTimeoutException) { }
             return WebUtility.HtmlDecode(t);
         }
 
@@ -2167,71 +2223,105 @@ namespace EpubReader
             return " dir=\"rtl\" data-rdr=\"r\"";
         }
 
-        // تشخیص هوشمند جهت پاراگراف با در نظر گرفتن جهت غالب کل فصل و حرف اول جمله
-        // تا عبارات انگلیسی داخل پرانتز در متن فارسی باعث چپ‌چین شدن خط نشوند
-        private static int DetectParagraphDirection(string text, bool chapterIsRtl)
+        // جهت کل بخش (فقط موقع ApplyTextDirection ست می‌شه): وقتی بخش فارسیه، پاراگراف با چند کلمه‌ی لاتین چپ‌چین نشه
+        [ThreadStatic]
+        private static bool chapterIsRtl;
+
+        // توی بخش فارسی: پاراگراف فقط وقتی LTR می‌شه که حرف فارسی نداشته باشه، یا با لاتین شروع بشه و دست‌کم ۸۰٪ حروفش لاتین باشه
+        private static int DetectParagraphInRtlChapter(string text)
         {
             int latin = 0;
             int rtl = 0;
-            int firstStrong = 0;
+            int firstKind = 0;
             foreach (char c in text)
             {
+                int kind = 0;
                 if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '\u00C0' && c <= '\u024F' && c != '\u00D7' && c != '\u00F7'))
                 {
                     latin++;
-                    if (firstStrong == 0) firstStrong = 1;
+                    kind = 1;
                 }
                 else if ((c >= '\u0590' && c <= '\u08FF') || (c >= '\uFB1D' && c <= '\uFDFF') || (c >= '\uFE70' && c <= '\uFEFF'))
                 {
                     rtl++;
-                    if (firstStrong == 0) firstStrong = 2;
+                    kind = 2;
+                }
+                if (firstKind == 0)
+                {
+                    firstKind = kind;
                 }
             }
             if (latin == 0 && rtl == 0)
             {
                 return 0;
             }
-            if (chapterIsRtl)
+            if (rtl == 0)
             {
-                if (rtl == 0) return 1;
-                if (firstStrong == 2) return 2;
-                return (latin >= rtl * 4) ? 1 : 2;
+                return 1;
             }
-            else
-            {
-                if (latin == 0) return 2;
-                if (firstStrong == 1) return 1;
-                return (rtl >= latin * 4) ? 2 : 1;
-            }
+            return (firstKind == 1 && latin >= 0.8 * (latin + rtl)) ? 1 : 2;
         }
 
-        private static string StampDirection(Match m, bool chapterIsRtl)
+        private static readonly Regex latinRunRegex = new Regex(
+            "&[#a-zA-Z0-9]+;|[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F0-9'\u2019\\-]*(?:[ \u00A0][A-Za-z\u00C0-\u024F0-9'\u2019\\-]+)*",
+            RegexOptions.Compiled);
+
+        // عبارت‌های لاتین داخل پاراگراف فارسی رو با <bdi> ایزوله می‌کنه تا جهت خط فارسی سمت راست بمونه
+        // و پرانتز و گیومه‌ی دور عبارت انگلیسی برعکس نشن (تگ‌ها و موجودیت‌هایی مثل &nbsp; دست نمی‌خورن)
+        private static string IsolateLatinRuns(string inner)
+        {
+            string[] parts = Regex.Split(inner, "(<[^>]*>)");
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (parts[i].Length == 0 || parts[i][0] == '<')
+                {
+                    continue;
+                }
+                parts[i] = latinRunRegex.Replace(parts[i], (Match lm) => lm.Value[0] == '&' ? lm.Value : "<bdi>" + lm.Value + "</bdi>");
+            }
+            return string.Concat(parts);
+        }
+
+        private static string StampDirection(Match m)
         {
             string tag = m.Groups[1].Value;
             string attrs = m.Groups[2].Value;
             string inner = m.Groups[3].Value;
-            int d = DetectParagraphDirection(HtmlToPlainText(inner), chapterIsRtl);
+            string plain = HtmlToPlainText(inner);
+            int d = chapterIsRtl ? DetectParagraphInRtlChapter(plain) : DetectDirection(plain);
             if (d == 0)
             {
                 return m.Value;
             }
-            attrs = Regex.Replace(attrs, "\\s(dir|data-rdr)\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "", RegexOptions.IgnoreCase);
+            if (d == 2 && inner.IndexOf("<bdi", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                inner = IsolateLatinRuns(inner);
+            }
+            attrs = rxDirAttr.Replace(attrs, "");
             string stamp = (d == 1) ? " dir=\"ltr\" data-rdr=\"l\"" : " dir=\"rtl\" data-rdr=\"r\"";
             return "<" + tag + attrs + stamp + ">" + inner + "</" + tag + ">";
         }
 
-        // به هر پاراگراف/تیتر/لیست جهت درست خودش رو می‌ده؛ پس متن انگلیسی چپ‌چین و LTR می‌شه
-        // و متن فارسی راست‌چین می‌مونه، حتی وقتی عبارت انگلیسی داخل پرانتز داشته باشه
+        // به هر پاراگراف/تیتر/لیست جهت درست خودش رو می‌ده؛ با محافظت کامل در برابر هنگ روی فصل‌های خیلی سنگین
         private static string ApplyTextDirection(string body)
         {
-            bool chapterIsRtl = DetectDirection(HtmlToPlainText(body)) != 1;
-            MatchEvaluator eval = (Match m) => StampDirection(m, chapterIsRtl);
-            // اول بلاک‌های داخلی
-            body = Regex.Replace(body, "<(p|h[1-6]|dd|dt|figcaption|caption)\\b([^>]*?)(?<!/)>([\\s\\S]*?)</\\1\\s*>", eval, RegexOptions.IgnoreCase);
-            // بعد div‌هایی که بلاک دیگه‌ای داخلشون نیست
-            body = Regex.Replace(body, "<(div)\\b([^>]*?)(?<!/)>((?:(?!<div\\b|</div|<p\\b|<h[1-6]\\b|<ul\\b|<ol\\b|<table\\b|<blockquote\\b)[\\s\\S])*?)</div\\s*>", eval, RegexOptions.IgnoreCase);
-            // بعد ظرف‌ها
-            body = Regex.Replace(body, "<(ul|ol|blockquote)\\b([^>]*?)(?<!/)>([\\s\\S]*?)</\\1\\s*>", eval, RegexOptions.IgnoreCase);
+            if (string.IsNullOrEmpty(body) || body.Length > 250000)
+            {
+                return body;
+            }
+            chapterIsRtl = DetectDirection(HtmlToPlainText(body)) == 2;
+            try
+            {
+                // اول بلاک‌های داخلی
+                body = rxBlockInner.Replace(body, new MatchEvaluator(StampDirection));
+                // بعد div‌هایی که بلاک دیگه‌ای داخلشون نیست
+                body = rxDivLeaf.Replace(body, new MatchEvaluator(StampDirection));
+                // بعد ظرف‌ها
+                body = rxContainerBlock.Replace(body, new MatchEvaluator(StampDirection));
+            }
+            catch (RegexMatchTimeoutException)
+            {
+            }
             return body;
         }
 
@@ -2410,15 +2500,12 @@ namespace EpubReader
             sbTop = top;
             sbHeight = height;
             sbClient = client;
+            AutoHideOnScroll(top);
             UpdateBookPage();
             SchedulePosSave();
             if (!sbDragging)
             {
                 UpdateScrollThumb();
-            }
-            if (height > client)
-            {
-                UpdateSmartProgressBar((double)top / Math.Max(1, height - client));
             }
         }
 
@@ -2499,7 +2586,11 @@ namespace EpubReader
             double frac = (sbHeight - sbClient) > 1 ? Math.Max(0.0, Math.Min(1.0, (double)sbTop / (sbHeight - sbClient))) : 0.0;
             int total = Math.Max(1, (int)Math.Ceiling(cum[n - 1] / (double)CharsPerBookPage));
             int page = Math.Max(1, Math.Min(total, (int)((before + len * frac) / CharsPerBookPage) + 1));
-            txtChapterPosition.Text = chapterText + "  ·  " + Loc.F("صفحه {0} از {1}", page, total);
+            string posText = chapterText + "  ·  " + Loc.F("صفحه {0} از {1}", page, total);
+            if (txtChapterPosition.Text != posText)
+            {
+                txtChapterPosition.Text = posText;
+            }
         }
 
         private void UpdateScrollThumb()
@@ -2646,6 +2737,7 @@ namespace EpubReader
         private void ToggleFullScreen()
         {
             isFullScreen = !isFullScreen;
+            barsHidden = false;
             if (isFullScreen)
             {
                 previousWindowState = WindowState;
@@ -2740,18 +2832,219 @@ namespace EpubReader
 
         private void OnQuoteSaved(string text)
         {
+            if (currentLibraryBook == null)
+            {
+                return;
+            }
             string chapter = pdfSource != null ? "" : (txtChapterTitle.Text ?? "");
             bool added = QuoteStore.Add(currentLibraryBook.Id, chapter, text);
+            ShowNotice(Loc.T(added ? "نقل‌قول ذخیره شد" : "این نقل‌قول از قبل ذخیره بود"));
+        }
+
+        private void ShowNotice(string text)
+        {
             try
             {
-                txtFontNotice.Text = Loc.T(added ? "نقل‌قول ذخیره شد" : "این نقل‌قول از قبل ذخیره بود");
-                DispatcherTimer tm = new DispatcherTimer();
-                tm.Interval = TimeSpan.FromSeconds(2.5);
-                tm.Tick += (object s, EventArgs e) => { tm.Stop(); txtFontNotice.Text = ""; };
-                tm.Start();
+                txtFontNotice.Text = text;
+                if (fontNoticeTimer == null)
+                {
+                    fontNoticeTimer = new DispatcherTimer();
+                    fontNoticeTimer.Tick += (object s, EventArgs e) =>
+                    {
+                        fontNoticeTimer.Stop();
+                        txtFontNotice.Text = "";
+                    };
+                }
+                fontNoticeTimer.Stop();
+                fontNoticeTimer.Interval = TimeSpan.FromSeconds(2.5);
+                fontNoticeTimer.Start();
             }
             catch
             {
+            }
+        }
+
+        private string ChapterTitleOf(int idx)
+        {
+            if (currentBook != null && idx >= 0 && idx < currentBook.Chapters.Count)
+            {
+                return currentBook.Chapters[idx].Title ?? "";
+            }
+            return "";
+        }
+
+        // کلید B توی صفحه: نشانک دقیق همین جا (اگه از قبل نشانکی همین‌جاست، برداشته می‌شه)
+        private void OnBookmarkRequest(int idx, int off, string snippet)
+        {
+            bool added = MarkStore.ToggleBookmark(currentLibraryBook.Id, idx, off, snippet, ChapterTitleOf(idx));
+            ShowNotice(Loc.T(added ? "نشانک گذاشته شد" : "نشانک برداشته شد"));
+        }
+
+        private void OnHighlightAdded(string id, int idx, int s, int e, string color, string text)
+        {
+            MarkStore.AddHighlight(currentLibraryBook.Id, new HighlightItem
+            {
+                Id = id,
+                Idx = idx,
+                S = s,
+                E = e,
+                Color = color,
+                Text = text,
+                Chapter = ChapterTitleOf(idx),
+                Date = DateTime.Now.ToString("yyyy-MM-dd")
+            });
+        }
+
+        private int pendingMarkIdx = -1;
+
+        private int pendingMarkOff;
+
+        // رفتن دقیق به یک نشانک/هایلایت: اگه بخشش توی صفحه نیست اول بخش باز می‌شه
+        private void GoToMark(int idx, int off)
+        {
+            if (currentBook == null || pdfSource != null || idx < 0 || idx >= currentBook.Chapters.Count)
+            {
+                return;
+            }
+            if (idx >= contFirst && idx <= contLast)
+            {
+                RunScriptAsync("window.__mkGo&&window.__mkGo(" + idx + "," + off + ");");
+                return;
+            }
+            pendingMarkIdx = idx;
+            pendingMarkOff = off;
+            if (listBoxChapters.SelectedIndex == idx)
+            {
+                listBoxChapters.SelectedIndex = -1;
+            }
+            listBoxChapters.SelectedIndex = idx;
+        }
+
+        private async void RunPendingMark()
+        {
+            int idx = pendingMarkIdx;
+            int off = pendingMarkOff;
+            pendingMarkIdx = -1;
+            if (idx < 0 || windowClosed)
+            {
+                return;
+            }
+            try
+            {
+                await Task.Delay(150);
+                if (!windowClosed)
+                {
+                    await RunScriptAsync("window.__mkGo&&window.__mkGo(" + idx + "," + off + ");");
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void btnMarks_Click(object sender, RoutedEventArgs e)
+        {
+            if (currentLibraryBook == null || pdfSource != null)
+            {
+                return;
+            }
+            MarksWindow.ShowFor(this, currentLibraryBook.Id, currentLibraryBook.Title,
+                (int i, int o) => GoToMark(i, o),
+                () => { RunScriptAsync("window.__hlReload&&window.__hlReload(" + MarkStore.HighlightsJs(currentLibraryBook.Id) + ");"); });
+        }
+
+        // ---- مخفی شدن خودکار نوارها هنگام مطالعه (EPUB) ----
+        private bool autoHideBars = AppSettings.Get("AutoHideBars", "0") == "1";
+
+        private bool barsHidden;
+
+        private double barScrollAnchor;
+
+        private DispatcherTimer barsNoZTimer;
+
+        private void ApplyAutoHideButton()
+        {
+            btnAutoHide.Background = (Brush)FindResource(autoHideBars ? "AccentColorDark" : "HoverColor");
+            btnAutoHide.Foreground = autoHideBars ? Brushes.White : ((Brush)FindResource("TextMuted"));
+        }
+
+        private void btnAutoHide_Click(object sender, RoutedEventArgs e)
+        {
+            autoHideBars = !autoHideBars;
+            AppSettings.Set("AutoHideBars", autoHideBars ? "1" : "0");
+            AppSettings.Save();
+            ApplyAutoHideButton();
+            if (!autoHideBars && barsHidden)
+            {
+                SetBarsHidden(false);
+            }
+            ShowNotice(Loc.T(autoHideBars ? "نوارها موقع خوندن خودکار پنهان می‌شن" : "پنهان‌شدن خودکار نوارها خاموش شد"));
+        }
+
+        private void SetBarsHidden(bool hide)
+        {
+            if (barsHidden == hide)
+            {
+                return;
+            }
+            barsHidden = hide;
+            // موقع عوض شدن ارتفاع صفحه، متن جابه‌جا نشه (صفحه‌ی کتاب موقتاً تنظیم خودکار نسبت اسکرول رو ندیده می‌گیره)
+            RunScriptAsync("window.__rdrNoZ=true;");
+            TopBar.Visibility = hide ? Visibility.Collapsed : Visibility.Visible;
+            BottomBar.Visibility = hide ? Visibility.Collapsed : Visibility.Visible;
+            barScrollAnchor = sbTop;
+            if (barsNoZTimer == null)
+            {
+                barsNoZTimer = new DispatcherTimer();
+                barsNoZTimer.Interval = TimeSpan.FromMilliseconds(600);
+                barsNoZTimer.Tick += (object s, EventArgs ev) =>
+                {
+                    barsNoZTimer.Stop();
+                    if (!windowClosed)
+                    {
+                        RunScriptAsync("window.__rdrNoZ=false;");
+                    }
+                };
+            }
+            barsNoZTimer.Stop();
+            barsNoZTimer.Start();
+        }
+
+        private void AutoHideOnScroll(int top)
+        {
+            if (!autoHideBars || isFullScreen || pdfSource != null)
+            {
+                return;
+            }
+            if (!barsHidden)
+            {
+                if (top < barScrollAnchor)
+                {
+                    barScrollAnchor = top;
+                }
+                else if (top - barScrollAnchor > 90 && top > 140 && !TopBar.IsMouseOver && !BottomBar.IsMouseOver)
+                {
+                    SetBarsHidden(true);
+                }
+            }
+            else
+            {
+                if (top > barScrollAnchor)
+                {
+                    barScrollAnchor = top;
+                }
+                else if (barScrollAnchor - top > 40 || top <= 60)
+                {
+                    SetBarsHidden(false);
+                }
+            }
+        }
+
+        private void OnBarsPeek()
+        {
+            if (barsHidden && autoHideBars && pdfSource == null)
+            {
+                SetBarsHidden(false);
             }
         }
 
@@ -2780,12 +3073,14 @@ namespace EpubReader
             }
         }
 
+        private bool scrollCheckBusy;
+
         private void StartScrollWatcher()
         {
             if (scrollCheckTimer == null)
             {
                 scrollCheckTimer = new DispatcherTimer();
-                scrollCheckTimer.Interval = TimeSpan.FromMilliseconds(600.0);
+                scrollCheckTimer.Interval = TimeSpan.FromMilliseconds(800.0);
                 scrollCheckTimer.Tick += ScrollCheckTimer_Tick;
             }
             scrollCheckTimer.Start();
@@ -2801,15 +3096,16 @@ namespace EpubReader
 
         private async void ScrollCheckTimer_Tick(object sender, EventArgs e)
         {
-            if (!continuousMode || isAppendingChapter || currentBook == null)
+            if (!continuousMode || isAppendingChapter || scrollCheckBusy || currentBook == null || pdfSource != null)
             {
                 return;
             }
+            scrollCheckBusy = true;
             try
             {
                 // آستانه‌ی چسباندن بخش بعد: ۱۲۰۰ پیکسل مانده به ته (هم‌ارز اندروید) تا بخش
                 // قبل از رسیدن کاربر به ته صفحه آماده باشد، نه بعد از آن.
-                string checkScript = "(function(){if(window.__rdrGen!==" + docGen + ")return 'x';var d=document.documentElement,b=document.body;var st=Math.max(d.scrollTop||0,b.scrollTop||0);var sh=Math.max(d.scrollHeight||0,b.scrollHeight||0);var ch=d.clientHeight||window.innerHeight;var idx=-1;var cs=b.querySelectorAll('.rdr-chap');for(var i=0;i<cs.length;i++){if(cs[i].offsetTop<=st+ch/3){idx=parseInt(cs[i].getAttribute('data-idx'),10);}}return (((st+ch)>=(sh-1200))?'1':'0')+'|'+((st<=300)?'1':'0')+'|'+idx;})();";
+                string checkScript = "(function(){if(window.__rdrGen!==" + docGen + ")return 'x';var d=document.documentElement,b=document.body;var st=Math.max(d.scrollTop||0,b.scrollTop||0);var info=window.__rdrGetChaps?window.__rdrGetChaps():null;var sh=info?info.sh:Math.max(d.scrollHeight||0,b.scrollHeight||0);var ch=info?info.ch:(d.clientHeight||window.innerHeight);var idx=-1;if(info){var a=info.a;for(var i=0;i<a.length;i++){if(a[i][0]<=st+ch/3){idx=a[i][1];}}}else{var cs=b.querySelectorAll('.rdr-chap');for(var i=0;i<cs.length;i++){if(cs[i].offsetTop<=st+ch/3){idx=parseInt(cs[i].getAttribute('data-idx'),10);}}}return (((st+ch)>=(sh-1200))?'1':'0')+'|'+((st<=300)?'1':'0')+'|'+idx;})();";
                 string text = JsonToString(await RunScriptAsync(checkScript));
                 if (string.IsNullOrEmpty(text) || text == "x")
                 {
@@ -2836,6 +3132,10 @@ namespace EpubReader
             }
             catch
             {
+            }
+            finally
+            {
+                scrollCheckBusy = false;
             }
         }
 
@@ -2875,28 +3175,22 @@ namespace EpubReader
             return "<div style='margin:40px 0 24px 0;padding-top:20px;border-top:2px solid " + dividerBorderColor + ";text-align:center;color:" + (GetCurrentTheme().Key.StartsWith("rz.") ? GetCurrentTheme().ScrollThumb : "#A78BFA") + ";font-weight:bold;font-size:16px;'>" + WebUtility.HtmlEncode(title) + "</div>";
         }
 
-        private string ReadChapterBody(ChapterItem chapter)
-        {
-            string html;
-            using (StreamReader reader = new StreamReader(chapter.FilePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
-            {
-                html = reader.ReadToEnd();
-            }
-            return PrepareChapterBody(html, Path.GetDirectoryName(chapter.FilePath));
-        }
 
-        // خوندن فایل بخش از دیسک روی نخ پس‌زمینه انجام می‌شه تا موقع اسکرول لگ نیفته؛ آماده‌سازی HTML روی نخ رابط می‌مونه
+        // هم خوندن فایل و هم آماده‌سازی HTML روی نخ پس‌زمینه انجام می‌شه تا موقع اسکرول هیچ لگی نیفته
         private async Task<string> ReadChapterBodyAsync(ChapterItem chapter)
         {
             string path = chapter.FilePath;
-            string html = await Task.Run(() =>
+            string folder = Path.GetDirectoryName(path);
+            return await Task.Run(() =>
             {
+                string html;
                 using (StreamReader reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
                 {
-                    return reader.ReadToEnd();
+                    html = reader.ReadToEnd();
                 }
+                bool isLtr;
+                return PrepareChapterBodyStatic(html, folder, out isLtr);
             });
-            return PrepareChapterBody(html, Path.GetDirectoryName(path));
         }
 
         private async void AppendNextChapter()
@@ -3113,9 +3407,18 @@ namespace EpubReader
                         {
                             throw new InvalidDataException(Loc.T("صفحه‌ای پیدا نشد"));
                         }
-                        PdfViewerHost.AttachComic(webBrowser1.CoreWebView2, currentBook.ExtractPath);
-                        navAllowed = true;
-                        webBrowser1.CoreWebView2.Navigate(PdfViewerHost.BuildComicUrl(currentBook.NativePages, currentBook.NativeStarts ?? new List<KeyValuePair<string, int>>(), currentLibraryBook != null ? currentLibraryBook.Id : "", pdfTheme.Bg, pdfTheme.Text, pdfTheme.IsDark, startPage, ReadPdfZoom()) + PdfOffParam(startPage));
+                        if (!string.IsNullOrEmpty(currentBook.NativeZipPath) && currentBook.NativeZipEntries != null)
+                        {
+                            PdfViewerHost.AttachComicZip(webBrowser1.CoreWebView2, currentBook.NativeZipPath, currentBook.NativeZipEntries);
+                            navAllowed = true;
+                            webBrowser1.CoreWebView2.Navigate(PdfViewerHost.BuildComicUrl(currentBook.NativePages, currentBook.NativeStarts ?? new List<KeyValuePair<string, int>>(), currentLibraryBook != null ? currentLibraryBook.Id : "", pdfTheme.Bg, pdfTheme.Text, pdfTheme.IsDark, startPage, ReadPdfZoom(), null) + PdfOffParam(startPage));
+                        }
+                        else
+                        {
+                            PdfViewerHost.AttachComic(webBrowser1.CoreWebView2, currentBook.ExtractPath);
+                            navAllowed = true;
+                            webBrowser1.CoreWebView2.Navigate(PdfViewerHost.BuildComicUrl(currentBook.NativePages, currentBook.NativeStarts ?? new List<KeyValuePair<string, int>>(), currentLibraryBook != null ? currentLibraryBook.Id : "", pdfTheme.Bg, pdfTheme.Text, pdfTheme.IsDark, startPage, ReadPdfZoom(), currentBook.ExtractPath) + PdfOffParam(startPage));
+                        }
                         return;
                     }
                     if (comicMode)
@@ -3128,7 +3431,7 @@ namespace EpubReader
                         }
                         PdfViewerHost.AttachComic(webBrowser1.CoreWebView2, currentBook.ExtractPath);
                         navAllowed = true;
-                        webBrowser1.CoreWebView2.Navigate(PdfViewerHost.BuildComicUrl(comicPages, comicStarts, currentLibraryBook != null ? currentLibraryBook.Id : "", pdfTheme.Bg, pdfTheme.Text, pdfTheme.IsDark, startPage, ReadPdfZoom()) + PdfOffParam(startPage));
+                        webBrowser1.CoreWebView2.Navigate(PdfViewerHost.BuildComicUrl(comicPages, comicStarts, currentLibraryBook != null ? currentLibraryBook.Id : "", pdfTheme.Bg, pdfTheme.Text, pdfTheme.IsDark, startPage, ReadPdfZoom(), currentBook.ExtractPath) + PdfOffParam(startPage));
                         return;
                     }
                     PdfViewerHost.Attach(webBrowser1.CoreWebView2, pdfSource);
@@ -3274,6 +3577,10 @@ namespace EpubReader
             {
                 PushShortcutsToPage();
             }
+            else if (pendingMarkIdx >= 0)
+            {
+                RunPendingMark();
+            }
             else if (pendingAnchorIdx >= 0)
             {
                 RunPendingAnchor();
@@ -3286,7 +3593,6 @@ namespace EpubReader
             {
                 RunPendingFind();
             }
-            OnSmartNavigationCompleted();
             for (int i = stalePageFiles.Count - 1; i >= 0; i--)
             {
                 try
@@ -3698,10 +4004,6 @@ namespace EpubReader
                         OnScrollInfo(a, b, c);
                     }
                     break;
-                case "as_end":
-                case "as_interact":
-                    HandleSmartWebMessage(p[0]);
-                    break;
                 case "k":
                     if (p.Length == 2 && int.TryParse(p[1], out a))
                     {
@@ -3719,6 +4021,33 @@ namespace EpubReader
                     {
                         AppSettings.Set("PdfLook." + currentLibraryBook.Id, p[1] == "1" ? "1" : "0");
                     }
+                    break;
+                case "hla":
+                    if (p.Length == 7 && currentLibraryBook != null && pdfSource == null && int.TryParse(p[2], out a) && int.TryParse(p[3], out b) && int.TryParse(p[4], out c))
+                    {
+                        OnHighlightAdded(p[1], a, b, c, Uri.UnescapeDataString(p[5]), Uri.UnescapeDataString(p[6]));
+                    }
+                    break;
+                case "hld":
+                    if (p.Length == 2 && currentLibraryBook != null)
+                    {
+                        MarkStore.RemoveHighlight(currentLibraryBook.Id, p[1]);
+                    }
+                    break;
+                case "hlc":
+                    if (p.Length == 3 && currentLibraryBook != null)
+                    {
+                        MarkStore.RecolorHighlight(currentLibraryBook.Id, p[1], Uri.UnescapeDataString(p[2]));
+                    }
+                    break;
+                case "bmr":
+                    if (p.Length == 4 && currentLibraryBook != null && pdfSource == null && int.TryParse(p[1], out a) && int.TryParse(p[2], out b))
+                    {
+                        OnBookmarkRequest(a, b, Uri.UnescapeDataString(p[3]));
+                    }
+                    break;
+                case "bh":
+                    OnBarsPeek();
                     break;
                 case "qt":
                     if (p.Length == 2 && currentLibraryBook != null)

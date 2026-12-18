@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -177,21 +177,6 @@ public static class BackupFormat
 			.Append(finishedBooks.ToString(CultureInfo.InvariantCulture)).Append('|')
 			.Append(string.Join(",", themes.ToArray()));
 		return sb.ToString();
-	}
-
-	private static string CleanText(string t, int max)
-	{
-		if (string.IsNullOrEmpty(t))
-		{
-			return "";
-		}
-		StringBuilder sb = new StringBuilder(t.Length);
-		foreach (char c in t)
-		{
-			sb.Append(char.IsControl(c) ? ' ' : c);
-		}
-		string r = sb.ToString().Trim();
-		return r.Length > max ? r.Substring(0, max) : r;
 	}
 
 	public static string IntegrityOf(string canonical)

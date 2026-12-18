@@ -39,9 +39,10 @@ public sealed class NameInputWindow : Window
 		frame.SetResourceReference(Border.BackgroundProperty, "BgDark");
 		frame.SetResourceReference(Border.BorderBrushProperty, "BorderColor");
 		DropShadowEffect shadow = new DropShadowEffect();
-		shadow.BlurRadius = 24.0;
-		shadow.ShadowDepth = 4.0;
-		shadow.Opacity = 0.6;
+		shadow.BlurRadius = 12.0;
+		shadow.ShadowDepth = 2.0;
+		shadow.Opacity = 0.36;
+		if (shadow.CanFreeze) { shadow.Freeze(); }
 		try
 		{
 			shadow.Color = (Color)Application.Current.FindResource("ShadowColor");

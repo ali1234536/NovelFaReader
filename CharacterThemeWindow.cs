@@ -16,6 +16,16 @@ namespace EpubReader
 // تم‌های بازشده با یک کلیک روی کل برنامه (کتابخانه + صفحه‌ی خواندن) اعمال می‌شن.
 public sealed class CharacterThemeWindow : Window
 {
+	private static readonly SolidColorBrush DimBrush = CreateFrozenBrush(Color.FromArgb(0x66, 0x00, 0x00, 0x00));
+	private static readonly SolidColorBrush LockBadgeBrush = CreateFrozenBrush(Color.FromArgb(0xC8, 0x0B, 0x0B, 0x12));
+
+	private static SolidColorBrush CreateFrozenBrush(Color c)
+	{
+		SolidColorBrush b = new SolidColorBrush(c);
+		b.Freeze();
+		return b;
+	}
+
 	private readonly Action onChanged;
 	private readonly int doneBooks;
 	private StackPanel cardsPanel;
@@ -24,6 +34,8 @@ public sealed class CharacterThemeWindow : Window
 	private Button particlesButton;
 
 	private Button mouseButton;
+	private int buildToken;
+	private bool isClosed;
 
 	public static void ShowFor(Window owner, int doneBooks, Action onChanged)
 	{
@@ -64,13 +76,15 @@ public sealed class CharacterThemeWindow : Window
 		root.CornerRadius = new CornerRadius(14.0);
 		root.Margin = new Thickness(16.0);
 		root.Padding = new Thickness(22.0, 20.0, 22.0, 18.0);
-		root.Effect = new DropShadowEffect
+		DropShadowEffect winShadow = new DropShadowEffect
 		{
 			Color = Colors.Black,
-			BlurRadius = 24.0,
-			ShadowDepth = 4.0,
-			Opacity = 0.6
+			BlurRadius = 12.0,
+			ShadowDepth = 2.0,
+			Opacity = 0.36
 		};
+		winShadow.Freeze();
+		root.Effect = winShadow;
 
 		Grid layout = new Grid();
 		layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -101,10 +115,12 @@ public sealed class CharacterThemeWindow : Window
 		root.Child = layout;
 		Content = root;
 
-		RebuildCards();
+		RebuildCards(true);
 
 		Closed += (object s, EventArgs e) =>
 		{
+			isClosed = true;
+			buildToken++;
 			if (toastTimer != null)
 			{
 				toastTimer.Stop();
@@ -333,17 +349,48 @@ public sealed class CharacterThemeWindow : Window
 		toastTimer.Start();
 	}
 
-	private void RebuildCards()
+	private void RebuildCards(bool lazy = false)
 	{
+		int token = ++buildToken;
 		cardsPanel.Children.Clear();
+		System.Collections.Generic.List<CharacterTheme> visible = new System.Collections.Generic.List<CharacterTheme>(CharacterThemes.All.Length);
 		foreach (CharacterTheme t in CharacterThemes.All)
 		{
 			if (t.SecretOnly && !RankService.IsUnlocked(t))
 			{
 				continue;
 			}
-			cardsPanel.Children.Add(BuildCard(t));
+			visible.Add(t);
 		}
+		int initialCount = lazy ? Math.Min(6, visible.Count) : visible.Count;
+		for (int i = 0; i < initialCount; i++)
+		{
+			cardsPanel.Children.Add(BuildCard(visible[i]));
+		}
+		if (initialCount < visible.Count)
+		{
+			QueueCardBatch(visible, initialCount, token);
+		}
+	}
+
+	private void QueueCardBatch(System.Collections.Generic.List<CharacterTheme> list, int startIndex, int token)
+	{
+		Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+		{
+			if (token != buildToken || isClosed)
+			{
+				return;
+			}
+			int end = Math.Min(startIndex + 4, list.Count);
+			for (int i = startIndex; i < end; i++)
+			{
+				cardsPanel.Children.Add(BuildCard(list[i]));
+			}
+			if (end < list.Count)
+			{
+				QueueCardBatch(list, end, token);
+			}
+		}));
 	}
 
 	private UIElement BuildCard(CharacterTheme t)
@@ -378,7 +425,9 @@ public sealed class CharacterThemeWindow : Window
 		pbg.CornerRadius = new CornerRadius(12.0);
 		pbg.Background = Diagonal(p.Hero1, p.Hero2);
 		pbg.BorderThickness = new Thickness(1.0);
-		pbg.BorderBrush = new SolidColorBrush(Col(p.Border));
+		SolidColorBrush pbgBorder = new SolidColorBrush(Col(p.Border));
+		pbgBorder.Freeze();
+		pbg.BorderBrush = pbgBorder;
 		preview.Children.Add(pbg);
 
 		Path emblem = new Path();
@@ -406,14 +455,14 @@ public sealed class CharacterThemeWindow : Window
 		{
 			Border dim = new Border();
 			dim.CornerRadius = new CornerRadius(12.0);
-			dim.Background = new SolidColorBrush(Color.FromArgb(0x66, 0x00, 0x00, 0x00));
+			dim.Background = DimBrush;
 			preview.Children.Add(dim);
 
 			Border lockBadge = new Border();
 			lockBadge.Width = 30.0;
 			lockBadge.Height = 30.0;
 			lockBadge.CornerRadius = new CornerRadius(15.0);
-			lockBadge.Background = new SolidColorBrush(Color.FromArgb(0xC8, 0x0B, 0x0B, 0x12));
+			lockBadge.Background = LockBadgeBrush;
 			lockBadge.HorizontalAlignment = HorizontalAlignment.Center;
 			lockBadge.VerticalAlignment = VerticalAlignment.Center;
 			Path lockIcon = new Path();

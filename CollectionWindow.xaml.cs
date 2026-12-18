@@ -71,6 +71,7 @@ public partial class CollectionWindow : Window
 			BitmapImage bmp = new BitmapImage();
 			bmp.BeginInit();
 			bmp.CacheOption = BitmapCacheOption.OnLoad;
+			bmp.DecodePixelWidth = 360;
 			bmp.UriSource = new Uri(path, UriKind.Absolute);
 			bmp.EndInit();
 			bmp.Freeze();
@@ -166,8 +167,14 @@ public partial class CollectionWindow : Window
 		}
 	}
 
-	private void OpenBook(Book selectedBook)
+	private bool openingBook;
+
+	private async void OpenBook(Book selectedBook)
 	{
+		if (openingBook || selectedBook == null)
+		{
+			return;
+		}
 		if (!File.Exists(selectedBook.FilePath))
 		{
 			DarkMessageBox.Show(Loc.T("فایل کتاب پیدا نشد. ممکنه جابجا یا حذف شده باشه.\nاین کتاب از کتابخانه حذف می‌شه."), Loc.T("خطا"), MessageBoxButton.OK, MessageBoxImage.Exclamation);
@@ -175,23 +182,39 @@ public partial class CollectionWindow : Window
 			LoadBooks();
 			return;
 		}
-		LibraryService.LogOpen("[Collection] request: " + selectedBook.DisplayTitle + " | " + selectedBook.FilePath);
-		LibraryService.MarkAsOpened(selectedBook.FilePath);
-		selectedBook.LastOpenedDate = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-		MainWindow readerWindow = new MainWindow();
-		if (!readerWindow.OpenBook(selectedBook))
+		openingBook = true;
+		Mouse.OverrideCursor = Cursors.Wait;
+		try
 		{
-			readerWindow.Close();
-			return;
+			LibraryService.LogOpen("[Collection] request: " + selectedBook.DisplayTitle + " | " + selectedBook.FilePath);
+			string filePath = selectedBook.FilePath;
+			EpubBook preloaded = await System.Threading.Tasks.Task.Run(() => NativeBooks.Open(filePath));
+			LibraryService.MarkAsOpened(selectedBook.FilePath);
+			selectedBook.LastOpenedDate = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+			MainWindow readerWindow = new MainWindow();
+			if (!readerWindow.OpenBook(selectedBook, preloaded))
+			{
+				readerWindow.Close();
+				return;
+			}
+			readerWindow.Closed += (object s, EventArgs args) =>
+			{
+				LoadBooks();
+				Show();
+				Activate();
+			};
+			readerWindow.Show();
+			Hide();
 		}
-		readerWindow.Closed += (object s, EventArgs args) =>
+		catch (Exception ex)
 		{
-			LoadBooks();
-			Show();
-			Activate();
-		};
-		readerWindow.Show();
-		Hide();
+			DarkMessageBox.Show(Loc.T("خطا در باز کردن کتاب:\n") + ex.Message, Loc.T("خطا"), MessageBoxButton.OK, MessageBoxImage.Hand);
+		}
+		finally
+		{
+			Mouse.OverrideCursor = null;
+			openingBook = false;
+		}
 	}
 
 	private void BtnMore_Click(object sender, RoutedEventArgs e)

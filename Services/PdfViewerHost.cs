@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Reflection;
 using Microsoft.Web.WebView2.Core;
@@ -51,7 +51,37 @@ public static class PdfViewerHost
 			string dest = Path.Combine(folder, file);
 			using (Stream s = asm.GetManifestResourceStream(resource))
 			{
+				bool same = false;
 				if (File.Exists(dest) && new FileInfo(dest).Length == s.Length)
+				{
+					if (file.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+					{
+						byte[] resBytes = new byte[s.Length];
+						int read = 0;
+						while (read < resBytes.Length)
+						{
+							int r = s.Read(resBytes, read, resBytes.Length - read);
+							if (r <= 0) break;
+							read += r;
+						}
+						byte[] diskBytes = File.ReadAllBytes(dest);
+						if (diskBytes.Length == resBytes.Length)
+						{
+							same = true;
+							for (int bi = 0; bi < resBytes.Length; bi++)
+							{
+								if (diskBytes[bi] != resBytes[bi]) { same = false; break; }
+							}
+						}
+						if (!same)
+						{
+							File.WriteAllBytes(dest, resBytes);
+						}
+						continue;
+					}
+					same = true;
+				}
+				if (same)
 				{
 					continue;
 				}
@@ -111,10 +141,48 @@ public static class PdfViewerHost
 		return folder;
 	}
 
-	// نگاشت هاست مجازی: صفحه‌ی نمایشگر + پوشه‌ی PDF (فقط برای همین نمایشگر)
+	// استریم بازه‌ای (Chunked Range Streaming) برای PDFهای خیلی حجیم (۱ تا ۱۰+ گیگابایت) بدون بارگذاری کل فایل در رم
+	private sealed class PdfRangeState
+	{
+		public readonly object Sync = new object();
+		public string FilePath;
+		public long FileLength;
+	}
+
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CoreWebView2, PdfRangeState> pdfStates = new System.Runtime.CompilerServices.ConditionalWeakTable<CoreWebView2, PdfRangeState>();
+	private const int MaxPdfRangeChunkBytes = 4 * 1024 * 1024;
+
+	// نگاشت هاست مجازی: صفحه‌ی نمایشگر + پوشه‌ی PDF + استریم بازه‌ای مستقیم از دیسک
 	public static void Attach(CoreWebView2 core, string pdfPath)
 	{
 		string folder = EnsureViewerFolder();
+		string fullPdf = Path.GetFullPath(pdfPath);
+		long fileLen = 0L;
+		try
+		{
+			fileLen = new FileInfo(fullPdf).Length;
+		}
+		catch
+		{
+		}
+		PdfRangeState state;
+		bool newlyHooked = false;
+		if (!pdfStates.TryGetValue(core, out state))
+		{
+			state = new PdfRangeState();
+			pdfStates.Add(core, state);
+			newlyHooked = true;
+		}
+		lock (state.Sync)
+		{
+			state.FilePath = fullPdf;
+			state.FileLength = fileLen;
+		}
+		if (newlyHooked)
+		{
+			core.AddWebResourceRequestedFilter("https://" + DocHost + "/*", CoreWebView2WebResourceContext.All);
+			core.WebResourceRequested += OnPdfRangeRequest;
+		}
 		try
 		{
 			core.ClearVirtualHostNameToFolderMapping(ViewerHost);
@@ -124,7 +192,152 @@ public static class PdfViewerHost
 		{
 		}
 		core.SetVirtualHostNameToFolderMapping(ViewerHost, folder, CoreWebView2HostResourceAccessKind.DenyCors);
-		core.SetVirtualHostNameToFolderMapping(DocHost, Path.GetDirectoryName(Path.GetFullPath(pdfPath)), CoreWebView2HostResourceAccessKind.Allow);
+		core.SetVirtualHostNameToFolderMapping(DocHost, Path.GetDirectoryName(fullPdf), CoreWebView2HostResourceAccessKind.Allow);
+	}
+
+	private static bool TryParseRangeQuery(string query, out long begin, out long end)
+	{
+		begin = -1L;
+		end = -1L;
+		if (string.IsNullOrEmpty(query))
+		{
+			return false;
+		}
+		string q = query[0] == '?' ? query.Substring(1) : query;
+		string[] parts = q.Split('&');
+		for (int i = 0; i < parts.Length; i++)
+		{
+			int eq = parts[i].IndexOf('=');
+			if (eq <= 0) continue;
+			string k = parts[i].Substring(0, eq);
+			string v = parts[i].Substring(eq + 1);
+			if (k == "b")
+			{
+				long.TryParse(v, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out begin);
+			}
+			else if (k == "e")
+			{
+				long.TryParse(v, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out end);
+			}
+		}
+		return begin >= 0L && end > begin;
+	}
+
+	private static void OnPdfRangeRequest(object sender, CoreWebView2WebResourceRequestedEventArgs e)
+	{
+		try
+		{
+			CoreWebView2 core = sender as CoreWebView2;
+			if (core == null)
+			{
+				return;
+			}
+			Uri u;
+			if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out u) || !string.Equals(u.Host, DocHost, StringComparison.OrdinalIgnoreCase))
+			{
+				return;
+			}
+			long begin;
+			long end;
+			if (!TryParseRangeQuery(u.Query, out begin, out end))
+			{
+				return;
+			}
+			PdfRangeState state;
+			if (!pdfStates.TryGetValue(core, out state))
+			{
+				return;
+			}
+			string filePath;
+			lock (state.Sync)
+			{
+				filePath = state.FilePath;
+			}
+			if (string.IsNullOrEmpty(filePath))
+			{
+				return;
+			}
+			CoreWebView2Deferral deferral = e.GetDeferral();
+			System.Windows.Threading.Dispatcher ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+			System.Threading.Tasks.Task.Run(() =>
+			{
+				byte[] chunk = null;
+				try
+				{
+					using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.RandomAccess))
+					{
+						long len = fs.Length;
+						if (begin < len)
+						{
+							long clampedEnd = end > len ? len : end;
+							long req = clampedEnd - begin;
+							if (req > MaxPdfRangeChunkBytes)
+							{
+								req = MaxPdfRangeChunkBytes;
+							}
+							int count = (int)req;
+							byte[] buf = new byte[count];
+							fs.Seek(begin, SeekOrigin.Begin);
+							int totalRead = 0;
+							while (totalRead < count)
+							{
+								int r = fs.Read(buf, totalRead, count - totalRead);
+								if (r <= 0) break;
+								totalRead += r;
+							}
+							if (totalRead == count)
+							{
+								chunk = buf;
+							}
+							else
+							{
+								chunk = new byte[totalRead];
+								Buffer.BlockCopy(buf, 0, chunk, 0, totalRead);
+							}
+						}
+						else
+						{
+							chunk = new byte[0];
+						}
+					}
+				}
+				catch
+				{
+					chunk = null;
+				}
+				if (ui.HasShutdownStarted || ui.HasShutdownFinished)
+				{
+					try { deferral.Complete(); } catch { }
+					return;
+				}
+				ui.BeginInvoke(new Action(() =>
+				{
+					try
+					{
+						if (chunk != null)
+						{
+							e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(chunk), 200, "OK", "Content-Type: application/octet-stream\nAccess-Control-Allow-Origin: *\nCache-Control: no-store");
+						}
+					}
+					catch
+					{
+					}
+					finally
+					{
+						try
+						{
+							deferral.Complete();
+						}
+						catch
+						{
+						}
+					}
+				}));
+			});
+		}
+		catch
+		{
+		}
 	}
 
 	// نمایشگر کمیک: صفحه‌ها همون عکس‌های باز‌شده‌ی EPUB تبدیل‌شده‌ان (به ترتیب بخش‌ها)
@@ -145,12 +358,18 @@ public static class PdfViewerHost
 		core.SetVirtualHostNameToFolderMapping(ComicHost, Path.GetFullPath(extractRoot), CoreWebView2HostResourceAccessKind.Allow);
 	}
 
-	// کمیک مستقیم از خود CBZ/ZIP: عکس‌ها بدون استخراج روی دیسک، لحظه‌ای از داخل آرشیو به نمایشگر داده می‌شن
+	// کمیک مستقیم از خود CBZ/ZIP: عکس‌ها بدون استخراج روی دیسک و روی ترد پس‌زمینه (بدون هنگ رابط کاربری) به نمایشگر داده می‌شن
+	private static readonly object comicLock = new object();
+
 	private static System.IO.Compression.ZipArchive comicZip;
 
 	private static System.Collections.Generic.List<System.IO.Compression.ZipArchiveEntry> comicEntries;
 
-	private static bool comicFilterAdded;
+	private static byte[] comicManifestBytes;
+
+	private static int comicVersion;
+
+	private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CoreWebView2, object> hookedCores = new System.Runtime.CompilerServices.ConditionalWeakTable<CoreWebView2, object>();
 
 	public static string ComicPageName(int index, string entryName)
 	{
@@ -160,18 +379,23 @@ public static class PdfViewerHost
 
 	public static void CloseComic()
 	{
-		try
+		lock (comicLock)
 		{
-			if (comicZip != null)
+			comicVersion++;
+			try
 			{
-				comicZip.Dispose();
+				if (comicZip != null)
+				{
+					comicZip.Dispose();
+				}
 			}
+			catch
+			{
+			}
+			comicZip = null;
+			comicEntries = null;
+			comicManifestBytes = null;
 		}
-		catch
-		{
-		}
-		comicZip = null;
-		comicEntries = null;
 	}
 
 	public static void AttachComicZip(CoreWebView2 core, string zipPath, System.Collections.Generic.List<string> names)
@@ -204,13 +428,18 @@ public static class PdfViewerHost
 			System.IO.Compression.ZipArchiveEntry en;
 			list.Add(byName.TryGetValue(n, out en) ? en : null);
 		}
-		comicZip = zip;
-		comicEntries = list;
-		if (!comicFilterAdded)
+		lock (comicLock)
+		{
+			comicVersion++;
+			comicZip = zip;
+			comicEntries = list;
+		}
+		object marker;
+		if (!hookedCores.TryGetValue(core, out marker))
 		{
 			core.AddWebResourceRequestedFilter("https://" + ComicHost + "/*", CoreWebView2WebResourceContext.All);
 			core.WebResourceRequested += OnComicRequest;
-			comicFilterAdded = true;
+			hookedCores.Add(core, new object());
 		}
 	}
 
@@ -218,7 +447,8 @@ public static class PdfViewerHost
 	{
 		try
 		{
-			if (comicZip == null || comicEntries == null)
+			CoreWebView2 core = sender as CoreWebView2;
+			if (core == null)
 			{
 				return;
 			}
@@ -228,25 +458,86 @@ public static class PdfViewerHost
 				return;
 			}
 			string seg = u.AbsolutePath.TrimStart('/');
+			if (string.Equals(seg, "__manifest.json", StringComparison.OrdinalIgnoreCase))
+			{
+				byte[] mbytes;
+				lock (comicLock)
+				{
+					mbytes = comicManifestBytes;
+				}
+				if (mbytes != null)
+				{
+					e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(mbytes), 200, "OK", "Content-Type: application/json; charset=utf-8\nAccess-Control-Allow-Origin: *\nCache-Control: no-store");
+				}
+				return;
+			}
+			int ver;
+			int count;
+			lock (comicLock)
+			{
+				if (comicZip == null || comicEntries == null)
+				{
+					return;
+				}
+				ver = comicVersion;
+				count = comicEntries.Count;
+			}
 			int dot = seg.IndexOf('.');
 			int idx;
-			if (seg.Length < 2 || seg[0] != 'p' || dot < 2 || !int.TryParse(seg.Substring(1, dot - 1), out idx) || idx < 1 || idx > comicEntries.Count || comicEntries[idx - 1] == null)
+			if (seg.Length < 2 || seg[0] != 'p' || dot < 2 || !int.TryParse(seg.Substring(1, dot - 1), out idx) || idx < 1 || idx > count)
 			{
 				return;
 			}
-			System.IO.MemoryStream ms = new System.IO.MemoryStream();
-			using (Stream s = comicEntries[idx - 1].Open())
-			{
-				s.CopyTo(ms);
-			}
-			ms.Position = 0;
 			string ext = Path.GetExtension(seg).ToLowerInvariant();
 			string mime = ext == ".png" ? "image/png" : ext == ".webp" ? "image/webp" : ext == ".gif" ? "image/gif" : ext == ".bmp" ? "image/bmp" : "image/jpeg";
-			CoreWebView2 core = sender as CoreWebView2;
-			if (core != null)
+			CoreWebView2Deferral deferral = e.GetDeferral();
+			System.Windows.Threading.Dispatcher ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+			System.Threading.Tasks.Task.Run(() =>
 			{
-				e.Response = core.Environment.CreateWebResourceResponse(ms, 200, "OK", "Content-Type: " + mime + "\nAccess-Control-Allow-Origin: *\nCache-Control: max-age=600");
-			}
+				byte[] data = null;
+				try
+				{
+					lock (comicLock)
+					{
+						if (comicVersion == ver && comicZip != null && comicEntries != null && idx <= comicEntries.Count && comicEntries[idx - 1] != null)
+						{
+							using (Stream s = comicEntries[idx - 1].Open())
+							using (MemoryStream ms = new MemoryStream())
+							{
+								s.CopyTo(ms);
+								data = ms.ToArray();
+							}
+						}
+					}
+				}
+				catch
+				{
+					data = null;
+				}
+				ui.BeginInvoke(new Action(() =>
+				{
+					try
+					{
+						if (data != null && data.Length > 0)
+						{
+							e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(data), 200, "OK", "Content-Type: " + mime + "\nAccess-Control-Allow-Origin: *\nCache-Control: max-age=600");
+						}
+					}
+					catch
+					{
+					}
+					finally
+					{
+						try
+						{
+							deferral.Complete();
+						}
+						catch
+						{
+						}
+					}
+				}));
+			});
 		}
 		catch
 		{
@@ -326,6 +617,15 @@ public static class PdfViewerHost
 			d.Append("{\"f\":").Append(JsonStr(string.Join("/", parts))).Append(",\"t\":").Append(JsonStr(ch.Title ?? "")).Append('}');
 		}
 		d.Append("]}");
+		string docManifestParam = "&d=" + Uri.EscapeDataString(d.ToString());
+		try
+		{
+			File.WriteAllText(Path.Combine(extractRoot, "__manifest.json"), d.ToString(), new System.Text.UTF8Encoding(false));
+			docManifestParam = "&m=1";
+		}
+		catch
+		{
+		}
 		string tl = "{" + "\"zout\":" + JsonStr(Loc.T("کوچک‌کردن متن"))
 			+ ",\"zin\":" + JsonStr(Loc.T("بزرگ‌کردن متن"))
 			+ ",\"width\":" + JsonStr(Loc.T("عرض ستون متن"))
@@ -342,7 +642,7 @@ public static class PdfViewerHost
 			+ ",\"min\":" + JsonStr(Loc.T("دقیقه")) + "}";
 		return "https://" + ViewerHost + "/doc.html?kind=" + Uri.EscapeDataString(kind)
 			+ "&base=" + Uri.EscapeDataString("https://" + ComicHost + "/")
-			+ "&d=" + Uri.EscapeDataString(d.ToString())
+			+ docManifestParam
 			+ "&id=" + Uri.EscapeDataString(bookId ?? "")
 			+ "&bg=" + Uri.EscapeDataString(bg ?? "#1c1c1e")
 			+ "&fg=" + Uri.EscapeDataString(fg ?? "#e8e8e8")
@@ -375,7 +675,7 @@ public static class PdfViewerHost
 		return sb.Append('"').ToString();
 	}
 
-	public static string BuildComicUrl(System.Collections.Generic.List<string> pages, System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, int>> starts, string bookId, string bg, string fg, bool dark, int page, double zoom)
+	public static string BuildComicUrl(System.Collections.Generic.List<string> pages, System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, int>> starts, string bookId, string bg, string fg, bool dark, int page, double zoom, string extractRoot = null)
 	{
 		System.Text.StringBuilder d = new System.Text.StringBuilder("{\"p\":[");
 		for (int i = 0; i < pages.Count; i++)
@@ -396,6 +696,26 @@ public static class PdfViewerHost
 			d.Append('[').Append(JsonStr(starts[i].Key)).Append(',').Append(starts[i].Value).Append(']');
 		}
 		d.Append("]}");
+		string comicManifestParam = "&d=" + Uri.EscapeDataString(d.ToString());
+		try
+		{
+			if (!string.IsNullOrEmpty(extractRoot) && Directory.Exists(extractRoot))
+			{
+				File.WriteAllText(Path.Combine(extractRoot, "__manifest.json"), d.ToString(), new System.Text.UTF8Encoding(false));
+				comicManifestParam = "&m=1";
+			}
+			else
+			{
+				lock (comicLock)
+				{
+					comicManifestBytes = System.Text.Encoding.UTF8.GetBytes(d.ToString());
+				}
+				comicManifestParam = "&m=1";
+			}
+		}
+		catch
+		{
+		}
 		string tl = "{" + "\"thumbs\":" + JsonStr(Loc.T("صفحه‌ها (T)"))
 			+ ",\"zout\":" + JsonStr(Loc.T("کوچک‌نمایی"))
 			+ ",\"zin\":" + JsonStr(Loc.T("بزرگ‌نمایی"))
@@ -432,7 +752,7 @@ public static class PdfViewerHost
 			+ ",\"m_single\":" + JsonStr(Loc.T("تک‌صفحه"))
 			+ ",\"m_spread\":" + JsonStr(Loc.T("دوصفحه")) + "}";
 		return "https://" + ViewerHost + "/comic.html?base=" + Uri.EscapeDataString("https://" + ComicHost + "/")
-			+ "&d=" + Uri.EscapeDataString(d.ToString())
+			+ comicManifestParam
 			+ "&id=" + Uri.EscapeDataString(bookId ?? "")
 			+ "&bg=" + Uri.EscapeDataString(bg ?? "#1c1c1e")
 			+ "&fg=" + Uri.EscapeDataString(fg ?? "#e8e8e8")
@@ -447,7 +767,16 @@ public static class PdfViewerHost
 	public static string BuildUrl(string pdfPath, string bg, string fg, bool dark, int page, double zoom = 0, bool wantCover = false, bool picked = false)
 	{
 		string docUrl = "https://" + DocHost + "/" + Uri.EscapeDataString(Path.GetFileName(pdfPath));
+		long fileSize = 0L;
+		try
+		{
+			fileSize = new FileInfo(pdfPath).Length;
+		}
+		catch
+		{
+		}
 		return "https://" + ViewerHost + "/viewer.html?file=" + Uri.EscapeDataString(docUrl)
+			+ (fileSize > 0L ? "&size=" + fileSize.ToString(System.Globalization.CultureInfo.InvariantCulture) : "")
 			+ "&dg=" + (Loc.IsEnglish ? "en" : "fa")
 			+ "&bg=" + Uri.EscapeDataString(bg ?? "#1c1c1e")
 			+ "&fg=" + Uri.EscapeDataString(fg ?? "#e8e8e8")

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -324,49 +324,6 @@ public static class BookConverter
 		return string.Equals(Path.GetExtension(path ?? ""), ".zip", StringComparison.OrdinalIgnoreCase);
 	}
 
-	private static ParsedBook ParsePdf(string sourcePath, string work, Func<int, string> fallback)
-	{
-		byte[] bytes = File.ReadAllBytes(sourcePath);
-		string name = Path.GetFileName(sourcePath);
-		string password = null;
-		for (int attempt = 0; attempt < 3; attempt++)
-		{
-			try
-			{
-				ParsedBook parsed;
-				try
-				{
-					parsed = PdfParser.Parse(bytes, name, work, fallback, password);
-				}
-				catch (InvalidDataException ex)
-				{
-					if (ex.Message == "PDF_NO_TEXT")
-					{
-						throw new InvalidDataException(Loc.T("این PDF متن قابل‌خوندن نداره (احتمالاً اسکن‌شده و فقط تصویره)."));
-					}
-					throw;
-				}
-				if (parsed.Chapters.Count == 0)
-				{
-					throw new InvalidDataException(Loc.T("این PDF متن قابل‌خوندن نداره (احتمالاً اسکن‌شده و فقط تصویره)."));
-				}
-				return parsed;
-			}
-			catch (PdfPasswordRequiredException)
-			{
-				password = PdfPasswordWindow.Ask(name, false);
-			}
-			catch (PdfPasswordWrongException)
-			{
-				password = PdfPasswordWindow.Ask(name, true);
-			}
-			if (password == null)
-			{
-				throw new OperationCanceledException(Loc.T("رمز PDF وارد نشد."));
-			}
-		}
-		throw new InvalidDataException(Loc.T("رمز PDF درست نبود."));
-	}
 
 	private static void AddText(ZipArchive zip, string path, string content, CompressionLevel level)
 	{

@@ -66,9 +66,9 @@ namespace EpubReader
             border.Effect = new DropShadowEffect
             {
                 Color = Colors.Black,
-                BlurRadius = 24.0,
-                ShadowDepth = 4.0,
-                Opacity = 0.6
+                BlurRadius = 12.0,
+                ShadowDepth = 2.0,
+                Opacity = 0.36
             };
             Border root = border;
             root.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) =>
@@ -412,9 +412,9 @@ namespace EpubReader
             root.Effect = new DropShadowEffect
             {
                 Color = Colors.Black,
-                BlurRadius = 24.0,
-                ShadowDepth = 4.0,
-                Opacity = 0.6
+                BlurRadius = 12.0,
+                ShadowDepth = 2.0,
+                Opacity = 0.36
             };
 
             Grid grid = new Grid();
@@ -723,9 +723,9 @@ namespace EpubReader
             root.Effect = new DropShadowEffect
             {
                 Color = Colors.Black,
-                BlurRadius = 24.0,
-                ShadowDepth = 4.0,
-                Opacity = 0.6
+                BlurRadius = 12.0,
+                ShadowDepth = 2.0,
+                Opacity = 0.36
             };
 
             StackPanel panel = new StackPanel();
@@ -1120,9 +1120,9 @@ namespace EpubReader
             pill.Effect = new DropShadowEffect
             {
                 Color = c2,
-                BlurRadius = 14.0,
-                ShadowDepth = 3.0,
-                Opacity = 0.5
+                BlurRadius = 8.0,
+                ShadowDepth = 1.0,
+                Opacity = 0.32
             };
             pill.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) =>
             {

@@ -1,8 +1,7 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using System.Threading;
 using System.Windows.Input;
 
 namespace EpubReader.Services
@@ -11,8 +10,6 @@ namespace EpubReader.Services
     {
         private static readonly Dictionary<string, string> values = new Dictionary<string, string>();
         private static bool loaded = false;
-        private static bool dirty = false;
-        private static Timer saveTimer;
 
         private static string FilePath
         {
@@ -27,8 +24,44 @@ namespace EpubReader.Services
             }
         }
 
-        // همه‌ی دسترسی‌ها (از رشته‌ی رابط و رشته‌های پس‌زمینه‌ی ایمپورت/هش/XP) زیر یک قفلن
+        // همه‌ی دسترسی‌ها (از رشته‌ی رابط و رشته‌های پس‌زمینه‌ی ایمپورت/هش/XP) زیر یک قفلن: قبلاً Dictionary بدون قفل
+        // هم‌زمان نوشته می‌شد و Save وسط Load می‌تونست فایل نیمه‌کاره بنویسه
         private static readonly object gate = new object();
+        private static System.Threading.Timer saveDebounceTimer;
+        private static volatile bool dirty;
+
+        static AppSettings()
+        {
+            AppDomain.CurrentDomain.ProcessExit += (object s, EventArgs e) =>
+            {
+                if (dirty)
+                {
+                    Save();
+                }
+            };
+        }
+
+        private static void ScheduleSave()
+        {
+            dirty = true;
+            lock (gate)
+            {
+                if (saveDebounceTimer == null)
+                {
+                    saveDebounceTimer = new System.Threading.Timer((object state) =>
+                    {
+                        if (dirty)
+                        {
+                            Save();
+                        }
+                    }, null, 350, System.Threading.Timeout.Infinite);
+                }
+                else
+                {
+                    saveDebounceTimer.Change(350, System.Threading.Timeout.Infinite);
+                }
+            }
+        }
 
         private static void ReadInto(string path)
         {
@@ -70,66 +103,34 @@ namespace EpubReader.Services
             }
         }
 
-        // زمان‌بندی ذخیره‌ی غیرمسدودکننده تا تغییرات پشت‌سرهم اسلایدرها و تنظیمات باعث لگ نشوند
-        private static void ScheduleSave()
-        {
-            lock (gate)
-            {
-                dirty = true;
-                if (saveTimer == null)
-                {
-                    saveTimer = new Timer(_ => Flush(), null, 350, Timeout.Infinite);
-                }
-                else
-                {
-                    saveTimer.Change(350, Timeout.Infinite);
-                }
-            }
-        }
-
-        public static void Flush()
-        {
-            lock (gate)
-            {
-                if (!dirty) return;
-                dirty = false;
-                SaveInternal();
-            }
-        }
-
         // نوشتن اتمیک: اول فایل موقت، بعد جایگزینی (نسخه‌ی قبلی می‌شه .bak). وسط نوشتن قطع بشه هم فایل سالم می‌مونه
         public static void Save()
         {
             lock (gate)
             {
-                dirty = false;
-                SaveInternal();
+                try
+                {
+                    if (!loaded) return;
+                    dirty = false;
+                    StringBuilder sb = new StringBuilder();
+                    foreach (KeyValuePair<string, string> kv in values)
+                    {
+                        sb.Append(kv.Key).Append('=').Append(kv.Value).Append("\r\n");
+                    }
+                    string main = FilePath;
+                    string tmp = main + ".tmp";
+                    File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+                    if (File.Exists(main))
+                    {
+                        File.Replace(tmp, main, main + ".bak", true);
+                    }
+                    else
+                    {
+                        File.Move(tmp, main);
+                    }
+                }
+                catch { }
             }
-        }
-
-        private static void SaveInternal()
-        {
-            try
-            {
-                if (!loaded) return;
-                StringBuilder sb = new StringBuilder(values.Count * 32);
-                foreach (KeyValuePair<string, string> kv in values)
-                {
-                    sb.Append(kv.Key).Append('=').Append(kv.Value).Append("\r\n");
-                }
-                string main = FilePath;
-                string tmp = main + ".tmp";
-                File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
-                if (File.Exists(main))
-                {
-                    File.Replace(tmp, main, main + ".bak", true);
-                }
-                else
-                {
-                    File.Move(tmp, main);
-                }
-            }
-            catch { }
         }
 
         public static string Get(string key, string defaultValue)
@@ -145,16 +146,20 @@ namespace EpubReader.Services
         public static void Set(string key, string value)
         {
             Load();
+            bool changed = false;
             lock (gate)
             {
-                string existing;
-                if (values.TryGetValue(key, out existing) && existing == value)
+                string prev;
+                if (!values.TryGetValue(key, out prev) || !string.Equals(prev, value, StringComparison.Ordinal))
                 {
-                    return;
+                    values[key] = value;
+                    changed = true;
                 }
-                values[key] = value;
             }
-            ScheduleSave();
+            if (changed)
+            {
+                ScheduleSave();
+            }
         }
 
         // "dark" یا "light"
@@ -207,8 +212,6 @@ namespace EpubReader.Services
             new ShortcutAction("lib.tabCompleted", GroupLibrary, "بخش تمام‌شده"),
             new ShortcutAction("lib.tabRecent", GroupLibrary, "بخش اخیراً بازشده"),
             new ShortcutAction("lib.tabPrivate", GroupLibrary, "بخش خصوصی"),
-            new ShortcutAction("lib.tabAdvanced", GroupLibrary, "بخش پیشرفته و هوشمند"),
-            new ShortcutAction("lib.switchUi", GroupLibrary, "تغییر حالت رابط کاربری"),
             new ShortcutAction("lib.changePin", GroupLibrary, "تغییر رمز"),
             new ShortcutAction("lib.theme", GroupLibrary, "تغییر حالت روشن/تیره"),
             new ShortcutAction("lib.language", GroupLibrary, "تغییر زبان (فارسی / English)"),
@@ -218,10 +221,6 @@ namespace EpubReader.Services
 
             new ShortcutAction("rd.next", GroupReader, "بخش بعدی"),
             new ShortcutAction("rd.prev", GroupReader, "بخش قبلی"),
-            new ShortcutAction("rd.autoScroll", GroupReader, "اسکرول خودکار (شروع / توقف)"),
-            new ShortcutAction("rd.focusMode", GroupReader, "حالت تمرکز (ذن)"),
-            new ShortcutAction("rd.smartHud", GroupReader, "نوار هوشمند مطالعه"),
-            new ShortcutAction("rd.readingRuler", GroupReader, "خط‌کش تمرکز"),
             new ShortcutAction("rd.fontUp", GroupReader, "بزرگ‌تر کردن فونت"),
             new ShortcutAction("rd.fontDown", GroupReader, "کوچک‌تر کردن فونت"),
             new ShortcutAction("rd.addFont", GroupReader, "افزودن فونت شخصی"),
@@ -261,7 +260,6 @@ namespace EpubReader.Services
             {
                 AppSettings.Set("Shortcut." + a.Id, "");
             }
-            AppSettings.Flush();
         }
 
         // اگر این کلید برای کار دیگری تنظیم شده باشد همان کار را برمی‌گرداند

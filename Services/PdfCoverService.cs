@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -88,8 +88,16 @@ public static class PdfCoverService
 			};
 			PdfViewerHost.Attach(core, pdfPath);
 			core.Navigate(PdfViewerHost.BuildUrl(pdfPath, "#1c1c1e", "#e8e8e8", true, 1, 0, true) + "&coveronly=1");
-			await Task.WhenAny(tcs.Task, Task.Delay(25000));
-			return tcs.Task.IsCompleted ? tcs.Task.Result : null;
+			using (System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource())
+			{
+				Task completed = await Task.WhenAny(tcs.Task, Task.Delay(25000, cts.Token));
+				if (completed == tcs.Task)
+				{
+					cts.Cancel();
+					return tcs.Task.Result;
+				}
+			}
+			return null;
 		}
 		catch (Exception ex)
 		{

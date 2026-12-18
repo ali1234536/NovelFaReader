@@ -31,11 +31,16 @@ namespace EpubReader.Services
         public static readonly AccentPreset[] Presets = new AccentPreset[]
         {
             new AccentPreset("بنفش", "#7C3AED"),
+            new AccentPreset("نیلی", "#4F46E5"),
             new AccentPreset("آبی", "#2563EB"),
+            new AccentPreset("فیروزه‌ای", "#06B6D4"),
+            new AccentPreset("زمردی", "#10B981"),
             new AccentPreset("سبز", "#16A34A"),
             new AccentPreset("زرد", "#EAB308"),
+            new AccentPreset("کهربایی", "#D97706"),
             new AccentPreset("نارنجی", "#EA580C"),
             new AccentPreset("قرمز", "#DC2626"),
+            new AccentPreset("زرشکی", "#BE123C"),
             new AccentPreset("صورتی", "#DB2777")
         };
 
@@ -128,9 +133,11 @@ namespace EpubReader.Services
             RadialGradientBrush b = new RadialGradientBrush();
             b.Center = new Point(cx, cy);
             b.GradientOrigin = new Point(cx, cy);
-            b.RadiusX = 0.85;
-            b.RadiusY = 0.85;
+            b.RadiusX = 0.92;
+            b.RadiusY = 0.92;
             b.GradientStops.Add(new GradientStop(Color.FromArgb(ToByte(alpha), c.R, c.G, c.B), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(ToByte(alpha * 0.58), c.R, c.G, c.B), 0.35));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(ToByte(alpha * 0.18), c.R, c.G, c.B), 0.72));
             b.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1.0));
             b.Freeze();
             return b;
@@ -312,8 +319,19 @@ namespace EpubReader.Services
                 r["ThemeOttoVisibility"] = Visibility.Collapsed;
                 r["ThemeJuliusVisibility"] = Visibility.Collapsed;
                 r["ThemeGtaVisibility"] = Visibility.Collapsed;
-                r["ThemeAuraA"] = Brushes.Transparent;
-                r["ThemeAuraB"] = Brushes.Transparent;
+                double ah, asat, al;
+                RgbToHsl(accent, out ah, out asat, out al);
+                if (asat >= 0.08)
+                {
+                    Color secondaryAura = Hsl((ah + 38.0) % 360.0, Clamp(asat * 0.9, 0.35, 0.95), light ? 0.56 : 0.62);
+                    r["ThemeAuraA"] = AuraBrush(accent, 0.0, 0.0, light ? 0.13 : 0.19);
+                    r["ThemeAuraB"] = AuraBrush(secondaryAura, 1.0, 1.0, light ? 0.10 : 0.15);
+                }
+                else
+                {
+                    r["ThemeAuraA"] = Brushes.Transparent;
+                    r["ThemeAuraB"] = Brushes.Transparent;
+                }
             }
 
             CurrentAccentHex = ToHex(accent);
@@ -458,11 +476,16 @@ namespace EpubReader.Services
 
         private static void SetGradient(ResourceDictionary r, string key, Color c1, Color c2)
         {
+            Color mid = Color.FromRgb(
+                (byte)Math.Min(255, (int)((c1.R + c2.R) * 0.52)),
+                (byte)Math.Min(255, (int)((c1.G + c2.G) * 0.52)),
+                (byte)Math.Min(255, (int)((c1.B + c2.B) * 0.52)));
             LinearGradientBrush g = new LinearGradientBrush();
             g.StartPoint = new Point(0, 0);
             g.EndPoint = new Point(1, 1);
-            g.GradientStops.Add(new GradientStop(c1, 0));
-            g.GradientStops.Add(new GradientStop(c2, 1));
+            g.GradientStops.Add(new GradientStop(c1, 0.0));
+            g.GradientStops.Add(new GradientStop(mid, 0.48));
+            g.GradientStops.Add(new GradientStop(c2, 1.0));
             g.Freeze();
             r[key] = g;
         }

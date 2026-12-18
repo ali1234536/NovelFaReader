@@ -184,7 +184,15 @@ namespace EpubReader.Services
                     s = (n == 1) ? s.Substring(0, bar) : s.Substring(bar + 1);
                 }
             }
-            return Digits(string.Format(s, args));
+            try
+            {
+                return Digits(string.Format(s, args));
+            }
+            catch (FormatException)
+            {
+                try { return Digits(string.Format(fa, args)); }
+                catch { return Digits(s); }
+            }
         }
 
         // نقل‌قول: «متن» در فارسی و “text” در انگلیسی
@@ -458,25 +466,37 @@ namespace EpubReader.Services
         }
 
         private static readonly DependencyProperty DigitHookProperty =
-            DependencyProperty.RegisterAttached("DigitHook", typeof(bool), typeof(Loc), new PropertyMetadata(false));
+            DependencyProperty.RegisterAttached("DigitHook", typeof(EventHandler), typeof(Loc), new PropertyMetadata(null));
+
+        private static readonly DependencyProperty DigitUnloadProperty =
+            DependencyProperty.RegisterAttached("DigitUnload", typeof(bool), typeof(Loc), new PropertyMetadata(false));
 
         // هر TextBlock موقع تغییر متن (حتی از بایندینگ یا کد) رقم‌هاش با زبان هماهنگ می‌شه
         private static void HookDigits(TextBlock tb)
         {
             ApplyDigits(tb);
-            if ((bool)tb.GetValue(DigitHookProperty))
+            if (tb.GetValue(DigitHookProperty) != null)
             {
                 return;
             }
-            tb.SetValue(DigitHookProperty, true);
             System.ComponentModel.DependencyPropertyDescriptor dpd = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
             EventHandler h = delegate { ApplyDigits(tb); };
+            tb.SetValue(DigitHookProperty, h);
             dpd.AddValueChanged(tb, h);
-            tb.Unloaded += delegate
+            // فقط یک‌بار handler بسته‌شدن وصل می‌شه (قبلاً با هر Loaded مجدد یکی اضافه می‌شد)
+            if (!(bool)tb.GetValue(DigitUnloadProperty))
             {
-                dpd.RemoveValueChanged(tb, h);
-                tb.ClearValue(DigitHookProperty);
-            };
+                tb.SetValue(DigitUnloadProperty, true);
+                tb.Unloaded += delegate
+                {
+                    EventHandler cur = tb.GetValue(DigitHookProperty) as EventHandler;
+                    if (cur != null)
+                    {
+                        dpd.RemoveValueChanged(tb, cur);
+                        tb.ClearValue(DigitHookProperty);
+                    }
+                };
+            }
         }
 
         private static void ApplyDigits(TextBlock tb)

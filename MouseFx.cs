@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -35,10 +35,8 @@ public static class PerfHint
 	}
 }
 
-// حالت موس: نشانگر وکتوری هر تم شخصیت (فلش با رنگ تم و نشان کوچک شخصیت) + رد دنباله‌دار ذره‌ها پشت موس.
+// حالت موس: نشانگر وکتوری هر تم شخصیت (فلش با رنگ تم و نشان کوچک شخصیت) + رد دنباله‌دار و موج کلیک سبک.
 // حالت‌ها: 0 خاموش، 1 فقط نشانگر، 2 نشانگر + رد دنباله‌دار. با ThemeManager.Applied خودش به‌روز می‌شه.
-// نشانگر روی همه‌ی پنجره‌ها اعمال می‌شه؛ صفحه‌ی خواندن (WebView2) از طریق CSS (ReaderCursorCss) نشانگر رو می‌گیره
-// و رد دنباله‌دار روی صفحه‌ی خواندن کشیده نمی‌شه تا خواندن رو اذیت نکنه.
 public static class MouseFx
 {
 	public const int ModeOff = 0;
@@ -135,9 +133,11 @@ public static class MouseFx
 		bool cursorOn = mode >= ModeCursor && ch != null;
 		bool ashOn = ch != null && ch.Id == "tsugi" && ThemeParticleLayer.Enabled && !PerfHint.LowEnd;
 		string key = (ch == null ? "" : ch.Id + (light ? ".l" : ".d")) + (cursorOn ? "c" : "") + (ashOn ? "a" : "");
+		Cursor cursorToDispose = null;
 		if (key != builtKey)
 		{
 			builtKey = key;
+			cursorToDispose = previousCursor;
 			previousCursor = themedCursor;
 			themedCursor = null;
 			cursorCss = "";
@@ -169,6 +169,10 @@ public static class MouseFx
 			{
 				ApplyToWindow(w);
 			}
+		}
+		if (cursorToDispose != null && !object.ReferenceEquals(cursorToDispose, themedCursor))
+		{
+			try { cursorToDispose.Dispose(); } catch { }
 		}
 
 		EventHandler handler = Changed;
@@ -210,7 +214,8 @@ public static class MouseFx
 			return;
 		}
 		CharacterTheme ch = ThemeManager.AppliedCharacter;
-		bool want = Mode == ModeCursorTrail && ch != null;
+		// حالا رد دنباله‌دار روی تم‌های رنگی معمولی هم در حالت ModeCursorTrail کار می‌کنه
+		bool want = Mode == ModeCursorTrail;
 		MouseTrailAdorner adorner;
 		bool has = trails.TryGetValue(w, out adorner);
 		if (!want)
@@ -238,7 +243,7 @@ public static class MouseFx
 			layer.Add(adorner);
 			trails.Add(w, adorner);
 		}
-		adorner.SetTheme(ch, ThemeManager.AppliedLight);
+		adorner.SetTheme(ch, ThemeManager.AppliedLight, ThemeManager.CurrentAccentHex);
 	}
 
 	// ---------- ساخت نشانگر ----------
@@ -258,7 +263,13 @@ public static class MouseFx
 		Color grad1 = Col(p.Grad1);
 		Color grad2 = Col(p.Grad2);
 		SolidColorBrush accent = new SolidColorBrush(Col(p.Accent));
+		accent.Freeze();
 		SolidColorBrush outline = new SolidColorBrush(light ? Color.FromRgb(0x1B, 0x16, 0x24) : Colors.White);
+		outline.Freeze();
+		LinearGradientBrush gradFill = new LinearGradientBrush(grad1, grad2, 45.0);
+		gradFill.Freeze();
+		SolidColorBrush heroFill = new SolidColorBrush(Col(p.Hero1));
+		heroFill.Freeze();
 
 		DrawingVisual dv = new DrawingVisual();
 		using (DrawingContext dc = dv.RenderOpen())
@@ -273,14 +284,17 @@ public static class MouseFx
 			}
 			Pen pen = new Pen(outline, 1.6);
 			pen.LineJoin = PenLineJoin.Round;
-			dc.DrawGeometry(new LinearGradientBrush(grad1, grad2, 45.0), pen, arrow);
+			pen.Freeze();
+			dc.DrawGeometry(gradFill, pen, arrow);
 
 			// نشان کوچک شخصیت پایین‌راست
 			Point center = new Point(24.5, 24.5);
-			dc.DrawEllipse(new SolidColorBrush(Col(p.Hero1)), new Pen(accent, 1.3), center, 7.2, 7.2);
+			Pen badgePen = new Pen(accent, 1.3);
+			badgePen.Freeze();
+			dc.DrawEllipse(heroFill, badgePen, center, 7.2, 7.2);
 			dc.PushTransform(new TranslateTransform(center.X - 5.0, center.Y - 5.0));
 			dc.PushTransform(new ScaleTransform(0.1, 0.1));
-			dc.DrawGeometry(new LinearGradientBrush(grad1, grad2, 45.0), null, ch.Emblem);
+			dc.DrawGeometry(gradFill, null, ch.Emblem);
 			dc.Pop();
 			dc.Pop();
 		}
@@ -382,7 +396,7 @@ public static class MouseFx
 	}
 }
 
-// لایه‌ی رد دنباله‌ی موس روی محتوای پنجره. نامرئی برای موس و فقط وقتی ذره‌ای زنده‌ست فریم می‌کشه
+// لایه‌ی رد دنباله‌ی موس + موج کلیک سبک روی محتوای پنجره. نامرئی برای موس و فقط وقتی ذره یا موجی زنده‌ست فریم می‌کشه
 public sealed class MouseTrailAdorner : Adorner
 {
 	private sealed class Dot
@@ -400,15 +414,39 @@ public sealed class MouseTrailAdorner : Adorner
 		public int Color;
 	}
 
+	private sealed class Ripple
+	{
+		public double X;
+		public double Y;
+		public double Born;
+		public double Life;
+		public double MaxRadius;
+	}
+
 	private static readonly Random rng = new Random();
 
 	private readonly Window window;
 	private readonly List<Dot> dots = new List<Dot>();
+	private readonly List<Ripple> ripples = new List<Ripple>();
+	private readonly MatrixTransform[] transformPool = CreateTransformPool(40);
+
+	private static MatrixTransform[] CreateTransformPool(int size)
+	{
+		MatrixTransform[] pool = new MatrixTransform[size];
+		for (int i = 0; i < size; i++)
+		{
+			pool[i] = new MatrixTransform();
+		}
+		return pool;
+	}
 	private readonly Stopwatch clock = Stopwatch.StartNew();
 	private SolidColorBrush[] brushes = new SolidColorBrush[0];
+	private RadialGradientBrush[] glowBrushes = new RadialGradientBrush[0];
+	private Pen ripplePen;
 	private Geometry shape;
 	private double shapeBox = 20.0;
 	private bool crumbs;
+	private bool luminous;
 	private string kind = "";
 	private bool light;
 	private bool rendering;
@@ -423,8 +461,15 @@ public sealed class MouseTrailAdorner : Adorner
 		window = host;
 		IsHitTestVisible = false;
 		window.PreviewMouseMove += OnMouseMove;
+		window.PreviewMouseLeftButtonDown += OnMouseClick;
 		window.MouseLeave += OnMouseLeave;
+		window.Closed += OnWindowClosed;
 		attached = true;
+	}
+
+	private void OnWindowClosed(object sender, EventArgs e)
+	{
+		Detach();
 	}
 
 	public void Detach()
@@ -433,10 +478,13 @@ public sealed class MouseTrailAdorner : Adorner
 		{
 			attached = false;
 			window.PreviewMouseMove -= OnMouseMove;
+			window.PreviewMouseLeftButtonDown -= OnMouseClick;
 			window.MouseLeave -= OnMouseLeave;
+			window.Closed -= OnWindowClosed;
 		}
 		StopRendering();
 		dots.Clear();
+		ripples.Clear();
 		try
 		{
 			AdornerLayer layer = AdornerLayer.GetAdornerLayer(AdornedElement);
@@ -450,51 +498,142 @@ public sealed class MouseTrailAdorner : Adorner
 		}
 	}
 
-	public void SetTheme(CharacterTheme ch, bool isLight)
+	public void SetTheme(CharacterTheme ch, bool isLight, string accentHex)
 	{
-		string newKind = ch.Particle + (isLight ? ".l" : ".d") + ch.Id;
+		string newKind = (ch == null ? ("std." + (accentHex ?? "")) : (ch.Particle + ch.Id)) + (isLight ? ".l" : ".d");
 		if (newKind == kind)
 		{
 			return;
 		}
 		kind = newKind;
 		light = isLight;
-		// شکم‌پرستی: خرده‌هایی که از دهان می‌ریزن؛ شتابِ گرانش می‌گیرن و می‌افتن
-		crumbs = ch.Id == "tsugi";
-		ThemePalette p = ch.Palette(isLight);
-		brushes = new SolidColorBrush[]
+
+		if (ch == null)
 		{
-			MakeBrush(p.Accent),
-			MakeBrush(p.Grad1),
-			MakeBrush(p.Aura2),
-			MakeBrush(isLight ? p.Accent : p.Text)
-		};
-		switch (ch.Particle)
+			crumbs = false;
+			luminous = true;
+			string baseHex = string.IsNullOrEmpty(accentHex) ? ThemeManager.DefaultAccent : accentHex;
+			brushes = new SolidColorBrush[]
+			{
+				MakeBrush(baseHex),
+				MakeBrush(isLight ? baseHex : "#FFFFFF")
+			};
+			glowBrushes = new RadialGradientBrush[]
+			{
+				MakeGlowBrush(baseHex),
+				MakeGlowBrush(isLight ? baseHex : "#FFFFFF")
+			};
+			ripplePen = MakeRipplePen(baseHex);
+			shape = CharacterThemes.Glyph("spark");
+			shapeBox = 20.0;
+		}
+		else
 		{
-			case "petals": shape = CharacterThemes.Glyph("petal"); shapeBox = 20.0; break;
-			case "snow": shape = CharacterThemes.Glyph("snow"); shapeBox = 20.0; break;
-			case "leaves": shape = CharacterThemes.Glyph("leaf"); shapeBox = 20.0; break;
-			case "ash": shape = CharacterThemes.Glyph("shard"); shapeBox = 20.0; break;
-			case "coins": shape = CharacterThemes.Glyph("coin"); shapeBox = 20.0; break;
-			case "orbs": shape = CharacterThemes.Glyph("orb"); shapeBox = 20.0; break;
-			case "butterflies": shape = ch.Emblem; shapeBox = 100.0; break;
-			case "embers": shape = null; shapeBox = 20.0; break;
-			default: shape = CharacterThemes.Glyph("spark"); shapeBox = 20.0; break;
+			// شکم‌پرستی: خرده‌هایی که از دهان می‌ریزن؛ شتابِ گرانش می‌گیرن و می‌افتن
+			crumbs = ch.Id == "tsugi";
+			luminous = (ch.Particle == "embers" || ch.Particle == "sparkles" || ch.Particle == "orbs"
+				|| ch.Particle == "hells_snipe" || ch.Particle == "yang_flame" || ch.Particle == "solar_corona"
+				|| ch.Particle == "territory_loop" || ch.Particle == "blue_lightning" || ch.Particle == "arcane_sigils"
+				|| ch.Particle == "heavenly_cut" || ch.Particle == "divine_scales"
+				|| ch.Particle == "velvet_spotlight" || ch.Particle == "fox_spirit_ledger"
+				|| ch.Particle == "snake_shrine" || ch.Particle == "koyomi_bats" || ch.Particle == "crab_stapler"
+				|| ch.Particle == "sawarineko_gaze" || ch.Particle == "unlimited_doll" || ch.Particle == "kissshot_blood"
+				|| ch.Particle == "medusa_serpents" || ch.Particle == "math_formula" || ch.Particle == "lost_snail");
+			ThemePalette p = ch.Palette(isLight);
+			brushes = new SolidColorBrush[]
+			{
+				MakeBrush(p.Accent),
+				MakeBrush(p.Grad1),
+				MakeBrush(p.Aura2),
+				MakeBrush(isLight ? p.Accent : p.Text)
+			};
+			glowBrushes = new RadialGradientBrush[]
+			{
+				MakeGlowBrush(p.Accent),
+				MakeGlowBrush(p.Grad1),
+				MakeGlowBrush(p.Aura2),
+				MakeGlowBrush(isLight ? p.Accent : p.Text)
+			};
+			ripplePen = MakeRipplePen(p.Accent);
+			switch (ch.Particle)
+			{
+				case "petals": shape = CharacterThemes.Glyph("petal"); shapeBox = 20.0; break;
+				case "snow": shape = CharacterThemes.Glyph("snow"); shapeBox = 20.0; break;
+				case "leaves": shape = CharacterThemes.Glyph("leaf"); shapeBox = 20.0; break;
+				case "ash": shape = CharacterThemes.Glyph("shard"); shapeBox = 20.0; break;
+				case "coins": shape = CharacterThemes.Glyph("coin"); shapeBox = 20.0; break;
+				case "orbs": shape = CharacterThemes.Glyph("orb"); shapeBox = 20.0; break;
+				case "hells_snipe": shape = CharacterThemes.Glyph("needle"); shapeBox = 20.0; break;
+				case "yang_flame": shape = CharacterThemes.Glyph("yangblade"); shapeBox = 20.0; break;
+				case "ambush_blade": shape = CharacterThemes.Glyph("knife"); shapeBox = 20.0; break;
+				case "solar_corona": shape = CharacterThemes.Glyph("sunray"); shapeBox = 20.0; break;
+				case "territory_loop": shape = CharacterThemes.Glyph("alstar"); shapeBox = 20.0; break;
+				case "blue_lightning": shape = CharacterThemes.Glyph("cecilus_bolt"); shapeBox = 20.0; break;
+				case "ribbon_swirl": shape = CharacterThemes.Glyph("ribbon"); shapeBox = 20.0; break;
+				case "earth_bastion": shape = CharacterThemes.Glyph("hexshield"); shapeBox = 20.0; break;
+				case "arcane_sigils": shape = CharacterThemes.Glyph("sigil"); shapeBox = 20.0; break;
+				case "heavenly_cut": shape = CharacterThemes.Glyph("reid_cut"); shapeBox = 20.0; break;
+				case "divine_scales": shape = CharacterThemes.Glyph("dragonscale"); shapeBox = 20.0; break;
+				case "unseen_shadows": shape = CharacterThemes.Glyph("unseen_hand"); shapeBox = 20.0; break;
+				case "velvet_spotlight": shape = CharacterThemes.Glyph("silk_fan"); shapeBox = 20.0; break;
+				case "fox_spirit_ledger": shape = CharacterThemes.Glyph("fox_star"); shapeBox = 20.0; break;
+				case "snake_shrine": shape = CharacterThemes.Glyph("snake_coil"); shapeBox = 20.0; break;
+				case "koyomi_bats": shape = CharacterThemes.Glyph("bat_wing"); shapeBox = 20.0; break;
+				case "crab_stapler": shape = CharacterThemes.Glyph("stapler_claw"); shapeBox = 20.0; break;
+				case "sawarineko_gaze": shape = CharacterThemes.Glyph("cat_paw"); shapeBox = 20.0; break;
+				case "unlimited_doll": shape = CharacterThemes.Glyph("doll_peace"); shapeBox = 20.0; break;
+				case "noir_deception": shape = CharacterThemes.Glyph("mask_coin"); shapeBox = 20.0; break;
+				case "kissshot_blood": shape = CharacterThemes.Glyph("vampire_fang"); shapeBox = 20.0; break;
+				case "aloha_ofuda": shape = CharacterThemes.Glyph("ofuda_slip"); shapeBox = 20.0; break;
+				case "shadow_eclipse": shape = CharacterThemes.Glyph("ougi_fan"); shapeBox = 20.0; break;
+				case "medusa_serpents": shape = CharacterThemes.Glyph("white_viper"); shapeBox = 20.0; break;
+				case "math_formula": shape = CharacterThemes.Glyph("math_sigma"); shapeBox = 20.0; break;
+				case "lost_snail": shape = CharacterThemes.Glyph("snail_shell"); shapeBox = 20.0; break;
+				case "rainy_devil": shape = CharacterThemes.Glyph("rain_claw"); shapeBox = 20.0; break;
+				case "butterflies": shape = ch.Emblem; shapeBox = 100.0; break;
+				case "embers": shape = null; shapeBox = 20.0; break;
+				default: shape = CharacterThemes.Glyph("spark"); shapeBox = 20.0; break;
+			}
 		}
 		dots.Clear();
+		ripples.Clear();
 		InvalidateVisual();
 	}
 
-	private static SolidColorBrush MakeBrush(string hex)
+	private static Color ParseCol(string hex)
 	{
 		Color c;
 		if (!ThemeManager.TryParseColor(hex, out c))
 		{
 			c = Colors.White;
 		}
-		SolidColorBrush b = new SolidColorBrush(c);
+		return c;
+	}
+
+	private static SolidColorBrush MakeBrush(string hex)
+	{
+		SolidColorBrush b = new SolidColorBrush(ParseCol(hex));
 		b.Freeze();
 		return b;
+	}
+
+	private static RadialGradientBrush MakeGlowBrush(string hex)
+	{
+		Color c = ParseCol(hex);
+		RadialGradientBrush g = new RadialGradientBrush();
+		g.GradientStops.Add(new GradientStop(Color.FromArgb(145, c.R, c.G, c.B), 0.0));
+		g.GradientStops.Add(new GradientStop(Color.FromArgb(55, c.R, c.G, c.B), 0.55));
+		g.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1.0));
+		g.Freeze();
+		return g;
+	}
+
+	private static Pen MakeRipplePen(string hex)
+	{
+		SolidColorBrush b = MakeBrush(hex);
+		Pen p = new Pen(b, 1.5);
+		p.Freeze();
+		return p;
 	}
 
 	private static double Rand(double min, double max)
@@ -505,6 +644,54 @@ public sealed class MouseTrailAdorner : Adorner
 	private void OnMouseLeave(object sender, MouseEventArgs e)
 	{
 		hasLast = false;
+	}
+
+	private void OnMouseClick(object sender, MouseButtonEventArgs e)
+	{
+		if (PerfHint.LowEnd || brushes.Length == 0 || !window.IsActive)
+		{
+			return;
+		}
+		Point pos = e.GetPosition(this);
+		double now = clock.Elapsed.TotalMilliseconds;
+
+		// موج دایره‌ای لطیف دور نقطه‌ی کلیک
+		Ripple r = new Ripple();
+		r.X = pos.X;
+		r.Y = pos.Y;
+		r.Born = now;
+		r.Life = 380.0;
+		r.MaxRadius = 24.0;
+		ripples.Add(r);
+		if (ripples.Count > 4)
+		{
+			ripples.RemoveAt(0);
+		}
+
+		// ۵ ذره‌ی ریز و متعادل در اطراف کلیک
+		for (int i = 0; i < 5; i++)
+		{
+			double ang = (Math.PI * 2.0 * i / 5.0) + Rand(-0.35, 0.35);
+			double spd = Rand(28.0, 62.0);
+			Dot d = new Dot();
+			d.X = pos.X;
+			d.Y = pos.Y;
+			d.Vx = Math.Cos(ang) * spd;
+			d.Vy = Math.Sin(ang) * spd;
+			d.Gravity = crumbs ? 180.0 : 25.0;
+			d.Rot = Rand(0.0, 360.0);
+			d.Spin = Rand(-160.0, 160.0);
+			d.Size = kind.StartsWith("embers") ? Rand(3.5, 6.0) : Rand(6.5, 11.0);
+			d.Life = Rand(380.0, 620.0);
+			d.Born = now;
+			d.Color = rng.Next(brushes.Length);
+			dots.Add(d);
+		}
+		while (dots.Count > 32)
+		{
+			dots.RemoveAt(0);
+		}
+		StartRendering();
 	}
 
 	private void OnMouseMove(object sender, MouseEventArgs e)
@@ -523,7 +710,7 @@ public sealed class MouseTrailAdorner : Adorner
 		}
 		double dx = pos.X - lastPos.X;
 		double dy = pos.Y - lastPos.Y;
-		if (dx * dx + dy * dy < (PerfHint.LowEnd ? 196.0 : 100.0) || now - lastEmit < (PerfHint.LowEnd ? 45.0 : 22.0))
+		if (dx * dx + dy * dy < (PerfHint.LowEnd ? 196.0 : 100.0) || now - lastEmit < (PerfHint.LowEnd ? 45.0 : 24.0))
 		{
 			return;
 		}
@@ -535,12 +722,13 @@ public sealed class MouseTrailAdorner : Adorner
 
 	private void Emit(Point pos, double now)
 	{
-		bool rising = kind.StartsWith("embers") || kind.StartsWith("sparkles") || kind.StartsWith("orbs") || kind.StartsWith("butterflies");
+		bool rising = kind.StartsWith("embers") || kind.StartsWith("sparkles") || kind.StartsWith("orbs") || kind.StartsWith("butterflies") || kind.StartsWith("std.");
 		Dot d = new Dot();
 		d.X = pos.X + Rand(-4.0, 4.0);
 		d.Y = pos.Y + Rand(-4.0, 4.0);
 		d.Vx = Rand(-16.0, 16.0);
 		d.Vy = (rising ? -1.0 : 1.0) * Rand(18.0, 46.0);
+		d.Rot = Rand(0.0, 360.0);
 		if (crumbs)
 		{
 			d.Vx = Rand(-34.0, 34.0);
@@ -548,14 +736,12 @@ public sealed class MouseTrailAdorner : Adorner
 			d.Gravity = Rand(230.0, 330.0);
 			d.Spin = Rand(-260.0, 260.0);
 		}
-		d.Rot = Rand(0.0, 360.0);
-		d.Spin = Rand(-140.0, 140.0);
-		if (crumbs)
+		else
 		{
-			d.Spin = Rand(-260.0, 260.0);
+			d.Spin = Rand(-140.0, 140.0);
 		}
-		d.Size = kind.StartsWith("butterflies") ? Rand(12.0, 17.0) : (kind.StartsWith("embers") ? Rand(3.0, 6.0) : Rand(8.0, 14.0));
-		d.Life = Rand(650.0, 1100.0);
+		d.Size = kind.StartsWith("butterflies") ? Rand(12.0, 17.0) : (kind.StartsWith("embers") ? Rand(3.5, 6.5) : Rand(8.0, 13.5));
+		d.Life = Rand(600.0, 1050.0);
 		d.Born = now;
 		d.Color = rng.Next(brushes.Length);
 		dots.Add(d);
@@ -587,7 +773,7 @@ public sealed class MouseTrailAdorner : Adorner
 	private void OnFrame(object sender, EventArgs e)
 	{
 		double now = clock.Elapsed.TotalMilliseconds;
-		// بیشتر از ۳۰ فریم در ثانیه لازم نیست؛ فریم‌های اضافی رد می‌شن تا سیستم ضعیف درگیر نشه
+		// بیشتر از ۳۰ فریم در ثانیه لازم نیست؛ فریم‌های اضافی رد می‌شن تا سیستم درگیر نشه
 		if (now - lastFrame < 32.0)
 		{
 			return;
@@ -607,8 +793,15 @@ public sealed class MouseTrailAdorner : Adorner
 			d.Y += d.Vy * dt;
 			d.Rot += d.Spin * dt;
 		}
+		for (int i = ripples.Count - 1; i >= 0; i--)
+		{
+			if (now - ripples[i].Born >= ripples[i].Life)
+			{
+				ripples.RemoveAt(i);
+			}
+		}
 		InvalidateVisual();
-		if (dots.Count == 0)
+		if (dots.Count == 0 && ripples.Count == 0)
 		{
 			StopRendering();
 		}
@@ -616,12 +809,34 @@ public sealed class MouseTrailAdorner : Adorner
 
 	protected override void OnRender(DrawingContext dc)
 	{
-		if (dots.Count == 0 || brushes.Length == 0)
+		if ((dots.Count == 0 && ripples.Count == 0) || brushes.Length == 0)
 		{
 			return;
 		}
 		double now = clock.Elapsed.TotalMilliseconds;
+
+		// رندر موج‌های کلیک
+		if (ripplePen != null && ripples.Count > 0)
+		{
+			foreach (Ripple r in ripples)
+			{
+				double t = (now - r.Born) / r.Life;
+				if (t < 0.0 || t >= 1.0)
+				{
+					continue;
+				}
+				double ease = 1.0 - (1.0 - t) * (1.0 - t);
+				double rad = 4.0 + r.MaxRadius * ease;
+				double alpha = (light ? 0.42 : 0.55) * (1.0 - t);
+				dc.PushOpacity(alpha);
+				dc.DrawEllipse(null, ripplePen, new Point(r.X, r.Y), rad, rad);
+				dc.Pop();
+			}
+		}
+
 		double peak = light ? 0.75 : 0.9;
+		bool drawGlow = luminous && !PerfHint.LowEnd && glowBrushes.Length == brushes.Length;
+		int poolIdx = 0;
 		foreach (Dot d in dots)
 		{
 			double t = (now - d.Born) / d.Life;
@@ -633,6 +848,13 @@ public sealed class MouseTrailAdorner : Adorner
 			dc.PushOpacity(peak * fade * fade);
 			double size = d.Size * (1.0 - 0.35 * t);
 			SolidColorBrush fill = brushes[d.Color];
+
+			if (drawGlow)
+			{
+				double glowRad = size * 0.95;
+				dc.DrawEllipse(glowBrushes[d.Color], null, new Point(d.X, d.Y), glowRad, glowRad);
+			}
+
 			if (shape == null)
 			{
 				dc.DrawEllipse(fill, null, new Point(d.X, d.Y), size / 2.0, size / 2.0);
@@ -640,14 +862,24 @@ public sealed class MouseTrailAdorner : Adorner
 			else
 			{
 				double sc = size / shapeBox;
-				dc.PushTransform(new TranslateTransform(d.X, d.Y));
-				dc.PushTransform(new RotateTransform(d.Rot));
-				dc.PushTransform(new ScaleTransform(sc, sc));
-				dc.PushTransform(new TranslateTransform(-shapeBox / 2.0, -shapeBox / 2.0));
+				Matrix mat = Matrix.Identity;
+				mat.Translate(-shapeBox * 0.5, -shapeBox * 0.5);
+				mat.Scale(sc, sc);
+				mat.Rotate(d.Rot);
+				mat.Translate(d.X, d.Y);
+				MatrixTransform mt;
+				if (poolIdx < transformPool.Length)
+				{
+					mt = transformPool[poolIdx++];
+					mt.Matrix = mat;
+				}
+				else
+				{
+					mt = new MatrixTransform(mat);
+					mt.Freeze();
+				}
+				dc.PushTransform(mt);
 				dc.DrawGeometry(fill, null, shape);
-				dc.Pop();
-				dc.Pop();
-				dc.Pop();
 				dc.Pop();
 			}
 			dc.Pop();

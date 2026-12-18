@@ -1,10 +1,11 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using System.Xml.Linq;
 using EpubReader.Models;
 
@@ -20,114 +21,8 @@ public static class EpubParser
 		public string Properties;
 	}
 
-	private static string NormKey(string path)
-	{
-		try
-		{
-			return Path.GetFullPath(path).ToLowerInvariant();
-		}
-		catch
-		{
-			return (path ?? "").ToLowerInvariant();
-		}
-	}
 
-	private static string CleanTocText(string t)
-	{
-		if (string.IsNullOrWhiteSpace(t))
-		{
-			return null;
-		}
-		return System.Text.RegularExpressions.Regex.Replace(t, "\\s+", " ").Trim();
-	}
 
-	// فهرست مطالب کتاب (EPUB3 nav یا EPUB2 ncx) رو می‌خونه: مسیر کامل فایل → عنوان اولین ورودی اون فایل
-	private static Dictionary<string, string> ReadToc(XDocument opfDoc, XNamespace nsOpf, Dictionary<string, ManifestEntry> manifest, string opfFolder)
-	{
-		Dictionary<string, string> map = new Dictionary<string, string>();
-		try
-		{
-			// EPUB3: <item properties="nav">
-			foreach (ManifestEntry m in manifest.Values)
-			{
-				if (m.Properties != null && (" " + m.Properties + " ").Contains(" nav "))
-				{
-					string navPath = ResolveHref(opfFolder, m.Href);
-					if (File.Exists(navPath))
-					{
-						XDocument nav = XDocument.Load(navPath);
-						string navFolder = Path.GetDirectoryName(navPath);
-						foreach (XElement navEl in nav.Descendants().Where((XElement e) => e.Name.LocalName == "nav"))
-						{
-							bool isToc = navEl.Attributes().Any((XAttribute a) => a.Name.LocalName == "type" && a.Value.Contains("toc"));
-							if (!isToc)
-							{
-								continue;
-							}
-							foreach (XElement a in navEl.Descendants().Where((XElement e) => e.Name.LocalName == "a"))
-							{
-								XAttribute href = a.Attribute("href");
-								string text = CleanTocText(a.Value);
-								if (href == null || text == null)
-								{
-									continue;
-								}
-								string key = NormKey(ResolveHref(navFolder, href.Value));
-								if (!map.ContainsKey(key))
-								{
-									map[key] = text;
-								}
-							}
-							break;
-						}
-					}
-					if (map.Count > 0)
-					{
-						return map;
-					}
-				}
-			}
-			// EPUB2: toc.ncx
-			ManifestEntry ncx = manifest.Values.FirstOrDefault((ManifestEntry m) => m.MediaType == "application/x-dtbncx+xml");
-			XElement spine = opfDoc.Descendants(nsOpf + "spine").FirstOrDefault();
-			if (ncx == null && spine != null && spine.Attribute("toc") != null && manifest.ContainsKey(spine.Attribute("toc").Value))
-			{
-				ncx = manifest[spine.Attribute("toc").Value];
-			}
-			if (ncx != null)
-			{
-				string ncxPath = ResolveHref(opfFolder, ncx.Href);
-				if (File.Exists(ncxPath))
-				{
-					XDocument doc = XDocument.Load(ncxPath);
-					string ncxFolder = Path.GetDirectoryName(ncxPath);
-					foreach (XElement np in doc.Descendants().Where((XElement e) => e.Name.LocalName == "navPoint"))
-					{
-						XElement label = np.Elements().FirstOrDefault((XElement e) => e.Name.LocalName == "navLabel");
-						XElement content = np.Elements().FirstOrDefault((XElement e) => e.Name.LocalName == "content");
-						if (label == null || content == null || content.Attribute("src") == null)
-						{
-							continue;
-						}
-						string text = CleanTocText(label.Value);
-						if (text == null)
-						{
-							continue;
-						}
-						string key = NormKey(ResolveHref(ncxFolder, content.Attribute("src").Value));
-						if (!map.ContainsKey(key))
-						{
-							map[key] = text;
-						}
-					}
-				}
-			}
-		}
-		catch
-		{
-		}
-		return map;
-	}
 
 	// آدرس فایل داخل کتاب (با %20 و حروف فارسی کدشده) رو به مسیر واقعی تبدیل می‌کنه
 	private static string ResolveHref(string folder, string href)
@@ -372,8 +267,9 @@ public static class EpubParser
 							{
 								continue;
 							}
+							string rootPrefix = root.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ? root : (root + Path.DirectorySeparatorChar);
 							string target = Path.GetFullPath(Path.Combine(root, e.FullName.Replace('/', Path.DirectorySeparatorChar)));
-							if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+							if (!target.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
 							{
 								continue;
 							}
@@ -525,6 +421,17 @@ public static class EpubParser
 			File.Copy(sourceImagePath, destPath, overwrite: true);
 		}
 		return destPath;
+	}
+
+	// نسخه‌های غیرهم‌زمان برای جلوگیری از فریز شدن رابط کاربری هنگام بازکردن فایل‌های EPUB حجیم
+	public static Task<EpubBook> LoadMetaAsync(string epubFilePath)
+	{
+		return Task.Run(() => LoadMeta(epubFilePath));
+	}
+
+	public static Task<EpubBook> LoadAsync(string epubFilePath)
+	{
+		return Task.Run(() => Load(epubFilePath));
 	}
 }
 }

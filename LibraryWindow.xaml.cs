@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -57,6 +57,48 @@ namespace EpubReader
         // حالت مرتب‌سازی و نمای کتاب‌ها (شبکه‌ای / لیستی)
         private int sortMode = 0;
 
+        // فیلتر فرمت: 0 = همه، 1 EPUB، 2 PDF، 3 کمیک، 4 MD، 5 TXT، 6 DOCX
+        private int formatMode = 0;
+
+        private static int FormatIndexOf(Book b)
+        {
+            string ext = Path.GetExtension(b.FilePath ?? "").ToLowerInvariant();
+            switch (ext)
+            {
+                case ".epub": return 1;
+                case ".pdf": return 2;
+                case ".cbz":
+                case ".cbr":
+                case ".zip": return ArchiveBundle.IsBundle(b.FilePath) ? -1 : 3;
+                case ".md":
+                case ".markdown":
+                case ".mdown": return 4;
+                case ".txt":
+                case ".text": return 5;
+                case ".docx": return 6;
+            }
+            return 0;
+        }
+
+        private void cmbFormat_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (cmbFormat == null)
+            {
+                return;
+            }
+            formatMode = Math.Max(0, cmbFormat.SelectedIndex);
+            if (restoringView)
+            {
+                return;
+            }
+            AppSettings.Set("LibraryFormat", formatMode.ToString());
+            AppSettings.Save();
+            if (books != null)
+            {
+                ApplyFilter();
+            }
+        }
+
         private bool listView = false;
 
         private DataTemplate gridTemplate;
@@ -68,9 +110,8 @@ namespace EpubReader
             InitializeComponent();
             Loc.Prepare(this);
             WindowMax.Attach(this, () => isFullScreen);
-            LibraryService.CleanupUnusedCovers();
+            System.Threading.Tasks.Task.Run(() => LibraryService.CleanupUnusedCovers());
             RefreshGreeting();
-            InitSmartLibrary();
             // اگه برنامه از یه بازه‌ی زمانی به بعدی برسه (مثلاً از عصر به شب)، متن خودش عوض بشه
             System.Windows.Threading.DispatcherTimer greetingTimer = new System.Windows.Threading.DispatcherTimer();
             greetingTimer.Interval = TimeSpan.FromMinutes(1);
@@ -78,7 +119,11 @@ namespace EpubReader
             greetingTimer.Start();
             Closed += (object s, EventArgs ev) =>
             {
+                isWindowClosed = true;
                 greetingTimer.Stop();
+                if (toastTimer != null) { toastTimer.Stop(); }
+                if (dropWatchdog != null) { dropWatchdog.Stop(); }
+                if (searchDebounceTimer != null) { searchDebounceTimer.Stop(); }
                 try
                 {
                     if (prewarmedReader != null)
@@ -106,6 +151,7 @@ namespace EpubReader
             RefreshProfileUi();
             UpdateLanguageButton();
 
+            Closed += (s, ev) => { windowClosed = true; };
             Loaded += LibraryWindow_Loaded;
         }
         private void Profile_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -127,12 +173,6 @@ namespace EpubReader
         // اندازه‌ی حلقه‌ی پیشرفت دور عکس (باید با XAML یکی باشد)
         private const double RingSize = 72.0;
         private const double RingThickness = 3.0;
-
-        // لقب کتابخوان بر اساس تعداد کتاب‌های تمام‌شده (جدول رتبه‌ها در RankService)
-        private static string RankFor(int done)
-        {
-            return RankService.NameFor(done);
-        }
 
         private void btnGuide_Click(object sender, RoutedEventArgs e)
         {
@@ -669,12 +709,10 @@ namespace EpubReader
         }
         private void SetBackdrop(bool on)
         {
+            // حذف BlurEffect تمام‌صفحه برای جلوگیری از افت فریم شدید هنگام باز و بسته شدن دیالوگ‌ها
             dimOverlay.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            System.Windows.Media.Effects.Effect blur = on
-                ? new System.Windows.Media.Effects.BlurEffect { Radius = 14 }
-                : null;
-            sidebarPanel.Effect = blur;
-            contentPanel.Effect = blur;
+            if (sidebarPanel.Effect != null) sidebarPanel.Effect = null;
+            if (contentPanel.Effect != null) contentPanel.Effect = null;
         }
         // بازه‌ی روز: صبح (۵ تا ۱۲)، ظهر (۱۲ تا ۱۷)، عصر (۱۷ تا ۲۱)، شب (بقیه)
         private static string GetPeriod()
@@ -872,17 +910,15 @@ namespace EpubReader
                         index = found;
                     }
                 }
-                if (index >= 14) { card.Opacity = 1.0; return; }
-                TimeSpan delay = TimeSpan.FromMilliseconds(index * 35);
-                Duration duration = new Duration(TimeSpan.FromMilliseconds(320));
-                QuadraticEase ease = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+                if (PerfHint.LowEnd || index >= 12) { card.Opacity = 1.0; return; }
+                TimeSpan delay = TimeSpan.FromMilliseconds(index * 18);
+                Duration duration = new Duration(TimeSpan.FromMilliseconds(230));
 
-                TranslateTransform move = new TranslateTransform(0.0, 18.0);
-                if (!SmartSettings.CardAnimations) { card.Opacity = 1.0; return; }
+                TranslateTransform move = new TranslateTransform(0.0, 14.0);
                 card.RenderTransform = move;
-                move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(18.0, 0.0, duration) { BeginTime = delay, EasingFunction = ease });
+                move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14.0, 0.0, duration) { BeginTime = delay, EasingFunction = CardEntranceEase });
 
-                DoubleAnimation fade = new DoubleAnimation(0.0, 1.0, duration) { BeginTime = delay, EasingFunction = ease };
+                DoubleAnimation fade = new DoubleAnimation(0.0, 1.0, duration) { BeginTime = delay, EasingFunction = CardEntranceEase };
                 fade.Completed += (object s2, EventArgs e2) =>
                 {
                     card.BeginAnimation(UIElement.OpacityProperty, null);
@@ -906,19 +942,9 @@ namespace EpubReader
             }
             if (collectionsPanel != null && booksScroll != null)
             {
-                bool advancedTab = currentTab == "advanced";
                 bool collectionsTab = currentTab == "collections";
-                if (advancedPanel != null)
-                {
-                    advancedPanel.Visibility = advancedTab ? Visibility.Visible : Visibility.Collapsed;
-                }
                 collectionsPanel.Visibility = collectionsTab ? Visibility.Visible : Visibility.Collapsed;
-                booksScroll.Visibility = (collectionsTab || advancedTab) ? Visibility.Collapsed : Visibility.Visible;
-                if (advancedTab)
-                {
-                    RefreshSmartDashboard();
-                    return;
-                }
+                booksScroll.Visibility = collectionsTab ? Visibility.Collapsed : Visibility.Visible;
                 if (statusBarBooks != null)
                 {
                     bool statusTab = currentTab == "status";
@@ -964,6 +990,11 @@ namespace EpubReader
                                         select book;
                         break;
                 }
+            }
+            if (formatMode > 0)
+            {
+                int fm = formatMode;
+                filteredBooks = filteredBooks.Where((Book book) => FormatIndexOf(book) == fm);
             }
             string query = ((txtSearch.Text != null) ? txtSearch.Text.Trim() : "");
             bool isSearching = !string.IsNullOrEmpty(query);
@@ -1107,7 +1138,6 @@ namespace EpubReader
             SetTabAppearance(btnTabRecent, "recent", selectedBrush, normalBrush, selectedText, normalText);
             SetTabAppearance(btnTabCollections, "collections", selectedBrush, normalBrush, selectedText, normalText);
             SetTabAppearance(btnTabPrivate, "private", selectedBrush, normalBrush, selectedText, normalText);
-            if (btnTabAdvanced != null) SetTabAppearance(btnTabAdvanced, "advanced", selectedBrush, normalBrush, selectedText, normalText);
         }
 
         private void SetTabAppearance(Button button, string tabKey, Brush selectedBg, Brush normalBg, Brush selectedFg, Brush normalFg)
@@ -1567,7 +1597,7 @@ namespace EpubReader
         {
             OpenFileDialog ofd = new OpenFileDialog
             {
-                Filter = Loc.T("کتاب‌ها (EPUB، PDF، TXT، Markdown، DOCX، CBZ)") + "|" + BookConverter.DialogPatterns,
+                Filter = Loc.T("کتاب‌ها (EPUB، PDF، TXT، Markdown، DOCX، CBZ، ZIP)") + "|" + BookConverter.DialogPatterns,
                 Title = Loc.T("انتخاب فایل‌های کتاب برای این مجموعه"),
                 Multiselect = true
             };
@@ -1839,12 +1869,6 @@ namespace EpubReader
                 case "lib.tabPrivate":
                     TabButton_Click(btnTabPrivate, args);
                     break;
-                case "lib.tabAdvanced":
-                    TabButton_Click(btnTabAdvanced, args);
-                    break;
-                case "lib.switchUi":
-                    CycleLibraryUiMode();
-                    break;
                 case "lib.changePin":
                     btnChangePin_Click(btnChangePin, args);
                     break;
@@ -1934,6 +1958,12 @@ namespace EpubReader
                     sortMode = savedSort;
                     cmbSort.SelectedIndex = savedSort;
                 }
+                int savedFormat;
+                if (int.TryParse(AppSettings.Get("LibraryFormat", "0"), out savedFormat) && savedFormat >= 0 && savedFormat < cmbFormat.Items.Count)
+                {
+                    formatMode = savedFormat;
+                    cmbFormat.SelectedIndex = savedFormat;
+                }
                 if (AppSettings.Get("LibraryView", "grid") == "list")
                 {
                     listView = true;
@@ -2020,9 +2050,25 @@ namespace EpubReader
             }
         }
 
+        private DispatcherTimer searchDebounceTimer;
+
         private void txtSearch_TextChanged(object sender, TextChangedEventArgs e)
         {
-            DebouncedSearchChanged();
+            if (searchDebounceTimer == null)
+            {
+                searchDebounceTimer = new DispatcherTimer();
+                searchDebounceTimer.Interval = TimeSpan.FromMilliseconds(150);
+                searchDebounceTimer.Tick += (object s, EventArgs ev) =>
+                {
+                    searchDebounceTimer.Stop();
+                    if (!isWindowClosed)
+                    {
+                        ApplyFilter();
+                    }
+                };
+            }
+            searchDebounceTimer.Stop();
+            searchDebounceTimer.Start();
         }
 
         private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -2120,7 +2166,7 @@ namespace EpubReader
         {
             OpenFileDialog ofd = new OpenFileDialog
             {
-                Filter = Loc.T("کتاب‌ها (EPUB، PDF، TXT، Markdown، DOCX، CBZ)") + "|" + BookConverter.DialogPatterns,
+                Filter = Loc.T("کتاب‌ها (EPUB، PDF، TXT، Markdown، DOCX، CBZ، ZIP)") + "|" + BookConverter.DialogPatterns,
                 Title = Loc.T("انتخاب فایل کتاب"),
                 Multiselect = true
             };
@@ -2595,6 +2641,7 @@ namespace EpubReader
         }
 
         private bool selectMode;
+        private bool windowClosed;
 
         private void btnSelectMode_Click(object sender, RoutedEventArgs e)
         {
@@ -2681,9 +2728,17 @@ namespace EpubReader
             CollectionWindow collectionWindow = new CollectionWindow(collectionName);
             collectionWindow.Closed += (object s, EventArgs args) =>
             {
+                if (windowClosed || Dispatcher.HasShutdownStarted) { return; }
                 LoadLibrary();
-                Show();
-                Activate();
+                try
+                {
+                    if (!windowClosed)
+                    {
+                        Show();
+                        Activate();
+                    }
+                }
+                catch (InvalidOperationException) { }
             };
             collectionWindow.Show();
             Hide();
@@ -2718,6 +2773,14 @@ namespace EpubReader
 
         private bool openingBook = false;
 
+        private bool isWindowClosed;
+        private static readonly CubicEase CardEntranceEase = CreateCardEntranceEase();
+        private static CubicEase CreateCardEntranceEase()
+        {
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            ease.Freeze();
+            return ease;
+        }
         private bool pdfCoverJobRunning;
 
         // جلد PDFهایی که ندارن، بی‌سروصدا و بدون باز کردن کتاب ساخته می‌شه
@@ -2742,12 +2805,21 @@ namespace EpubReader
                         && AppSettings.Get("PdfCoverFail_" + b.Id, "") != "1").ToList();
                     foreach (Book b in todo)
                     {
+                        if (isWindowClosed)
+                        {
+                            return;
+                        }
                         string cover = await PdfCoverService.MakeCoverAsync(b.FilePath);
+                        if (isWindowClosed)
+                        {
+                            return;
+                        }
                         if (cover == null)
                         {
                             AppSettings.Set("PdfCoverFail_" + b.Id, "1");
                             continue;
                         }
+                        LibraryCardItem.InvalidateCover(cover);
                         Book fresh = LibraryService.LoadBooks().Find((Book x) => string.Equals(x.FilePath, b.FilePath, StringComparison.OrdinalIgnoreCase));
                         if (fresh != null)
                         {
@@ -2756,7 +2828,7 @@ namespace EpubReader
                             again = true;
                         }
                     }
-                    if (again)
+                    if (again && !isWindowClosed)
                     {
                         LoadLibrary();
                         again = false;
@@ -2827,6 +2899,68 @@ namespace EpubReader
             }
         }
 
+        // ZIPِ سند: لیست فایل‌های داخلش رو نشون می‌ده؛ فایل انتخاب‌شده بیرون کشیده و به کتابخونه اضافه می‌شه و باز می‌شه
+        private async void OpenBundle(Book zipBook)
+        {
+            if (openingBook)
+            {
+                return;
+            }
+            List<ArchiveBundle.Entry> entries;
+            try
+            {
+                entries = ArchiveBundle.List(zipBook.FilePath);
+            }
+            catch (Exception ex)
+            {
+                DarkMessageBox.Show(Loc.T("خطا در باز کردن کتاب:\n") + ex.Message, Loc.T("خطا"), MessageBoxButton.OK, MessageBoxImage.Hand);
+                return;
+            }
+            if (entries.Count == 0)
+            {
+                DarkMessageBox.Show(Loc.T("این ZIP فایل قابل‌خوندنی نداره."), Loc.T("خطا"), MessageBoxButton.OK, MessageBoxImage.Exclamation);
+                return;
+            }
+            ArchiveBundle.Entry pick = ArchiveWindow.Pick(this, zipBook.DisplayTitle, entries);
+            if (pick == null)
+            {
+                return;
+            }
+            openingBook = true;
+            Book target = null;
+            try
+            {
+                ShowBusy(Loc.F("در حال باز کردن «{0}»...", pick.Name), 0.0);
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+                string zipPath = zipBook.FilePath;
+                string entryName = pick.FullName;
+                string extracted = await Task.Run(() => ArchiveBundle.Extract(zipPath, entryName));
+                target = books.FirstOrDefault((Book x) => string.Equals(x.FilePath, extracted, StringComparison.OrdinalIgnoreCase));
+                if (target == null)
+                {
+                    Book imported = await Task.Run(() => ImportEpub(extracted));
+                    LibraryService.AddOrUpdateBook(imported);
+                    LoadLibrary();
+                    target = books.FirstOrDefault((Book x) => string.Equals(x.FilePath, extracted, StringComparison.OrdinalIgnoreCase)) ?? imported;
+                }
+            }
+            catch (Exception ex)
+            {
+                LibraryService.LogOpen("[Bundle] FAILED " + zipBook.FilePath + " : " + ex);
+                DarkMessageBox.Show(Loc.T("خطا در باز کردن کتاب:\n") + ex.Message, Loc.T("خطا"), MessageBoxButton.OK, MessageBoxImage.Hand);
+                target = null;
+            }
+            finally
+            {
+                HideBusy();
+                openingBook = false;
+            }
+            if (target != null)
+            {
+                OpenSingleBook(target);
+            }
+        }
+
         private async void OpenSingleBook(Book selectedBook)
         {
             if (selectedBook == null || openingBook)
@@ -2838,6 +2972,11 @@ namespace EpubReader
                 DarkMessageBox.Show(Loc.T("فایل کتاب پیدا نشد. ممکنه جابجا یا حذف شده باشه.\nاین کتاب از کتابخانه حذف می‌شه."), Loc.T("خطا"), MessageBoxButton.OK, MessageBoxImage.Exclamation);
                 LibraryService.RemoveBook(selectedBook.FilePath);
                 LoadLibrary();
+                return;
+            }
+            if (ArchiveBundle.IsBundle(selectedBook.FilePath))
+            {
+                OpenBundle(selectedBook);
                 return;
             }
             openingBook = true;

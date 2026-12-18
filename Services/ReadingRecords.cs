@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -404,19 +404,73 @@ public static class ReadingRecordStore
 	}
 
 	// ---------- هویت فایل ----------
+	private static readonly object hashCacheGate = new object();
+	private static readonly Dictionary<string, string> hashCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+	private const long FullHashLimitBytes = 32L * 1024L * 1024L;
+	private const int SampleChunkBytes = 1024 * 1024;
+
 	public static string Sha256OfFile(string path)
 	{
-		using (FileStream fs = File.OpenRead(path))
+		string full = Path.GetFullPath(path);
+		FileInfo fi = new FileInfo(full);
+		string cacheKey = full + "|" + fi.Length.ToString(CultureInfo.InvariantCulture) + "|" + fi.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);
+		lock (hashCacheGate)
+		{
+			string cached;
+			if (hashCache.TryGetValue(cacheKey, out cached))
+			{
+				return cached;
+			}
+		}
+		byte[] h;
+		using (FileStream fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
 		using (SHA256 sha = SHA256.Create())
 		{
-			byte[] h = sha.ComputeHash(fs);
-			StringBuilder sb = new StringBuilder(64);
-			foreach (byte b in h)
+			if (fs.Length <= FullHashLimitBytes)
 			{
-				sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+				h = sha.ComputeHash(fs);
 			}
-			return sb.ToString();
+			else
+			{
+				// برای فایل‌های حجیم (مثلاً PDFهای ۱ تا ۱۰ گیگابایتی): هش سریع و قطعی از اندازه + اول، وسط و آخر فایل (زیر ۵ میلی‌ثانیه)
+				byte[] lenBytes = BitConverter.GetBytes(fs.Length);
+				sha.TransformBlock(lenBytes, 0, lenBytes.Length, null, 0);
+				byte[] buf = new byte[SampleChunkBytes];
+				long[] offsets = new long[] { 0L, Math.Max(0L, (fs.Length / 2L) - (SampleChunkBytes / 2L)), Math.Max(0L, fs.Length - SampleChunkBytes) };
+				for (int i = 0; i < offsets.Length; i++)
+				{
+					fs.Seek(offsets[i], SeekOrigin.Begin);
+					int totalRead = 0;
+					while (totalRead < buf.Length)
+					{
+						int r = fs.Read(buf, totalRead, buf.Length - totalRead);
+						if (r <= 0) break;
+						totalRead += r;
+					}
+					if (totalRead > 0)
+					{
+						sha.TransformBlock(buf, 0, totalRead, null, 0);
+					}
+				}
+				sha.TransformFinalBlock(new byte[0], 0, 0);
+				h = sha.Hash;
+			}
 		}
+		StringBuilder sb = new StringBuilder(64);
+		foreach (byte b in h)
+		{
+			sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+		}
+		string hex = sb.ToString();
+		lock (hashCacheGate)
+		{
+			if (hashCache.Count > 2000)
+			{
+				hashCache.Clear();
+			}
+			hashCache[cacheKey] = hex;
+		}
+		return hex;
 	}
 
 	private static byte[] EntryBytes(ZipArchive zip, string name, long cap)
